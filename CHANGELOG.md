@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.30.0](https://github.com/exa-labs/exa-js/compare/v2.29.0...v2.30.0) (2026-12-02)
+
+
+### Features
+
+* add `CostDollarsSearch`, deprecate `CostDollarsSeearch`, and document 30-minute import timeout ([62bd976](https://github.com/exa-labs/exa-js/commit/62bd97670a0c283a1b8cc9f30f41d00cdec0cb3c))
+* add typed search `decisions` and retain existing headers when overrides are undefined ([62bd976](https://github.com/exa-labs/exa-js/commit/62bd97670a0c283a1b8cc9f30f41d00cdec0cb3c))
+
+
+### Bug Fixes
+
+* fix request URLs to omit empty query strings ([62bd976](https://github.com/exa-labs/exa-js/commit/62bd97670a0c283a1b8cc9f30f41d00cdec0cb3c))
+* fix Websets CSV imports to use the client's configured `fetch` option ([62bd976](https://github.com/exa-labs/exa-js/commit/62bd97670a0c283a1b8cc9f30f41d00cdec0cb3c))
+
 ## [2.29.0](https://github.com/exa-labs/exa-js/compare/v2.28.0...v2.29.0) (2026-11-18)
 
 
