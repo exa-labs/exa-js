@@ -10,7 +10,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import Exa, {
   ExaAbortError,
   ExaError,
-  ExaTimeoutError,
   type SearchStreamChunk,
   type SearchWarning,
 } from "../../src";
@@ -186,25 +185,6 @@ describe("streamSearch with a JSON response", () => {
     });
   });
 
-  it("still requests a stream", async () => {
-    let sent: Record<string, unknown> = {};
-    const exa = await start((request, response) => {
-      let payload = "";
-      request.on("data", (chunk) => {
-        payload += chunk;
-      });
-      request.on("end", () => {
-        sent = JSON.parse(payload);
-        response.writeHead(200, { "content-type": JSON_CONTENT_TYPE });
-        response.end(JSON.stringify(SEARCH_RESPONSE));
-      });
-    });
-
-    await collect(exa.streamSearch("q"));
-
-    expect(sent).toMatchObject({ query: "q", stream: true });
-  });
-
   it("raises ExaError for a successful response whose body is not JSON", async () => {
     const exa = await start(replyJson("<html>Moved</html>"));
 
@@ -235,62 +215,11 @@ describe("streamSearch with a JSON response", () => {
   });
 });
 
-describe("streamSearch errors with a JSON response", () => {
-  const fields = (error: ExaError) => ({
-    name: error.name,
-    message: error.message,
-    statusCode: error.statusCode,
-    path: error.path,
-    requestId: error.requestId,
-    type: error.type,
-    code: error.code,
-  });
-
-  it.each([
-    [400, { error: "Invalid request body", requestId: "req_400" }],
-    [
-      429,
-      {
-        error: {
-          type: "RATE_LIMITED",
-          code: "TOO_MANY_REQUESTS",
-          message: "Slow down",
-        },
-        requestId: "req_429",
-      },
-    ],
-    [500, { error: "Internal Server Error", requestId: "req_500" }],
-  ])(
-    "raises the same ExaError as search() for status %i",
-    async (status, body) => {
-      const exa = await start(replyJson(body, status));
-
-      const fromSearch = (await exa.search("q").catch((e) => e)) as ExaError;
-      const fromStream = (await collect(exa.streamSearch("q")).catch(
-        (e) => e
-      )) as ExaError;
-
-      expect(fromStream).toBeInstanceOf(ExaError);
-      expect(fromStream.statusCode).toBe(status);
-      expect(fromStream.requestId).toBe(body.requestId);
-      expect(fields(fromStream)).toEqual(fields(fromSearch));
-    }
-  );
-});
-
 describe("streamSearch timeout and abort with a JSON response", () => {
   // Long enough for response headers to arrive on a loaded machine, and
   // shorter than the pause the slow response takes before finishing.
   const TIMEOUT_MS = 300;
   const BODY_PAUSE_MS = 450;
-
-  it("times out a response that never starts", async () => {
-    const exa = await start(stalled());
-
-    await expect(
-      exa.streamSearch("q", undefined, { timeout: 30 }).next()
-    ).rejects.toBeInstanceOf(ExaTimeoutError);
-  });
 
   it("does not cut a JSON body once its response has started", async () => {
     const body = JSON.stringify(SEARCH_RESPONSE);

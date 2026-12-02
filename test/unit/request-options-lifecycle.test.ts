@@ -1,22 +1,12 @@
+import { getEventListeners } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
-/** Deliver a Response finalizer without depending on GC scheduling. */
-function responseFinalizers() {
-  const callbacks = new WeakMap<object, () => void>();
-  vi.stubGlobal(
-    "FinalizationRegistry",
-    class {
-      constructor(private cleanup: (value: () => void) => void) {}
-      register(target: object, value: () => void) {
-        callbacks.set(target, () => this.cleanup(value));
-      }
-      unregister() {}
-    }
-  );
-  return (response: Response) => callbacks.get(response)?.();
-}
+import Exa from "../../src";
+import {
+  resolveRequestSignal,
+  withDisposeOnBodySettled,
+} from "../../src/request-options";
 
 /**
  * Whether this runtime's `Response.clone()` hands the clone a body read error
@@ -39,9 +29,6 @@ async function cloneKeepsReadErrors(): Promise<boolean> {
 
 afterEach(() => {
   vi.useRealTimers();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  vi.resetModules();
 });
 
 describe("response body lifetime", () => {
@@ -51,15 +38,12 @@ describe("response body lifetime", () => {
     ["reader", "timeout"],
     ["clone", "timeout"],
   ] as const)(
-    "keeps a retained %s cancellable after Response finalization (%s)",
+    "keeps a retained %s of a raw response cancellable by %s",
     async (retained, trigger) => {
       // Where the clone loses the read error, the rejection itself and the
       // closed connection still show that the request was cancelled.
       const checksName =
         retained === "reader" || (await cloneKeepsReadErrors());
-      const finalize = responseFinalizers();
-      vi.resetModules();
-      const { default: Exa } = await import("../../src");
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       let closed!: () => void;
       const connectionClosed = new Promise<void>((resolve) => {
@@ -79,7 +63,6 @@ describe("response body lifetime", () => {
           `http://127.0.0.1:${(server.address() as AddressInfo).port}`
         );
         const caller = new AbortController();
-        const remove = vi.spyOn(caller.signal, "removeEventListener");
         const response = await exa.rawRequest(
           "/raw",
           "GET",
@@ -93,8 +76,6 @@ describe("response body lifetime", () => {
         expect(new TextDecoder().decode((await reader.read()).value)).toBe(
           "first"
         );
-        finalize(response);
-        expect(remove).not.toHaveBeenCalled();
         const pending = reader.read();
         const rejected = checksName
           ? expect(pending).rejects.toMatchObject({
@@ -115,31 +96,23 @@ describe("response body lifetime", () => {
   it.each(["end", "error", "cancel"] as const)(
     "releases signal listeners and timers when the body settles via %s",
     async (ending) => {
-      vi.resetModules();
-      const { resolveRequestSignal, withDisposeOnBodySettled } = await import(
-        "../../src/request-options"
-      );
       const caller = new AbortController();
-      const add = vi.spyOn(caller.signal, "addEventListener");
-      const remove = vi.spyOn(caller.signal, "removeEventListener");
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      const { dispose, needsDispose } = resolveRequestSignal({
+      const { dispose } = resolveRequestSignal({
         signal: caller.signal,
         timeout: 1000,
       });
-      expect(needsDispose).toBe(true);
+      // The request holds a listener on the caller's signal and a timer.
+      expect(getEventListeners(caller.signal, "abort")).toHaveLength(1);
       expect(vi.getTimerCount()).toBe(1);
-      const handler = add.mock.calls.find(([type]) => type === "abort")![1];
       let source!: ReadableStreamDefaultController<Uint8Array>;
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
           source = controller;
         },
       });
-      const release = vi.fn(dispose);
-      const response = withDisposeOnBodySettled(new Response(body), release);
+      const response = withDisposeOnBodySettled(new Response(body), dispose);
       const reader = response.body!.getReader();
-      expect(remove).not.toHaveBeenCalled();
       if (ending === "cancel") await reader.cancel();
       else {
         const pending = reader.read();
@@ -152,8 +125,7 @@ describe("response body lifetime", () => {
           await expect(pending).rejects.toBe(error);
         }
       }
-      expect(remove).toHaveBeenCalledWith("abort", handler);
-      expect(release).toHaveBeenCalledTimes(1);
+      expect(getEventListeners(caller.signal, "abort")).toHaveLength(0);
       expect(vi.getTimerCount()).toBe(0);
     }
   );

@@ -36,7 +36,24 @@ function deferred<T = void>() {
   return { promise, resolve };
 }
 
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * A `fetch` that records each call and never answers: it rejects with the
+ * signal's reason once the request aborts, as the platform `fetch` does.
+ */
+function stalledFetch(): { fetch: typeof fetch; calls: string[] } {
+  const calls: string[] = [];
+  const stalledFetch: typeof fetch = (input, init) => {
+    calls.push(String(input));
+    return new Promise((_resolve, reject) => {
+      const signal = init?.signal;
+      signal?.addEventListener("abort", () => reject(signal.reason), {
+        once: true,
+      });
+    });
+  };
+  return { fetch: stalledFetch, calls };
+}
 
 /** A handler that accepts the request and never answers it. */
 function stalled(onArrival?: () => void): RequestListener {
@@ -140,11 +157,9 @@ describe("trailing requestOptions on the core methods", () => {
 
   it("lets the trailing argument override the same field in the options bag", async () => {
     const exa = await start(stalled());
-    const started = Date.now();
     await expect(
       exa.search("slow", { timeout: 60_000 }, { timeout: 30 })
     ).rejects.toMatchObject({ timeout: 30 });
-    expect(Date.now() - started).toBeLessThan(5_000);
   });
 
   it("keeps a bag field the trailing argument leaves unset", async () => {
@@ -589,37 +604,23 @@ describe("trailing requestOptions on the API sub-clients", () => {
     }
   });
 
-  it("calls request with its original arguments when none are given", async () => {
-    const exa = new Exa("test-key", "http://127.0.0.1:1");
-    const request = vi.spyOn(exa, "request").mockResolvedValue({});
-    await exa.agent.runs.get("run_1");
-    expect(request).toHaveBeenNthCalledWith(
-      1,
-      "/agent/runs/run_1",
-      "GET",
-      undefined,
-      undefined,
-      undefined
-    );
-  });
-
   it("stops a poll as soon as the signal aborts instead of sitting out the interval", async () => {
     const exa = new Exa("test-key", "http://127.0.0.1:1");
-    vi.spyOn(exa, "request").mockResolvedValue({
-      id: "run_1",
-      status: "running",
+    const polled = deferred();
+    vi.spyOn(exa, "request").mockImplementation(async () => {
+      polled.resolve();
+      return { id: "run_1", status: "running" };
     });
     const controller = new AbortController();
-    const started = Date.now();
     const poll = exa.agent.runs.pollUntilFinished(
       "run_1",
       { pollInterval: 60_000 },
       { signal: controller.signal }
     );
-    await wait(20);
+    await polled.promise;
     controller.abort();
+    // Sitting out the 60s interval would outlast the test's timeout.
     await expect(poll).rejects.toBeInstanceOf(ExaAbortError);
-    expect(Date.now() - started).toBeLessThan(5_000);
   });
 
   it.each([
@@ -636,14 +637,16 @@ describe("trailing requestOptions on the API sub-clients", () => {
   ])(
     "%s rejects with ExaTimeoutError when a poll exceeds its request timeout",
     async (_name, poll) => {
-      let polls = 0;
-      const exa = await start(stalled(() => (polls += 1)));
+      // A fake fetch, not a loopback server: the timeout could otherwise fire
+      // before the server sees the connection, which would count no poll.
+      const { fetch, calls } = stalledFetch();
+      const exa = new Exa("test-key", "http://127.0.0.1:1", { fetch });
       const error = await poll(exa, { timeout: 30 }).catch(
         (caught: unknown) => caught
       );
       expect(error).toBeInstanceOf(ExaTimeoutError);
       expect(error).toMatchObject({ statusCode: 408, timeout: 30 });
-      expect(polls).toBe(1);
+      expect(calls).toHaveLength(1);
     }
   );
 

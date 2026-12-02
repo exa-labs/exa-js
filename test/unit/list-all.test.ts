@@ -1,135 +1,139 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import Exa from "../../src";
+import { describe, expect, it } from "vitest";
+import Exa, { AGENT_MONITORS_BETA_HEADER } from "../../src";
+import { scriptedExa } from "./helpers";
 
 type Lister = Record<string, (...args: unknown[]) => unknown>;
 
 interface Case {
   name: string;
-  client: unknown;
+  client: (exa: Exa) => unknown;
+  /** The path every page is fetched from. */
+  path: string;
   listAll: string;
   getAll: string;
-  page: string;
   lead: unknown[];
-  extra?: Record<string, unknown>;
+  /** The Exa-Beta header every page carries, when the listing takes betas. */
+  beta?: string;
 }
 
-const cases = (exa: Exa): Case[] => {
-  const betas = { betas: ["test-beta"] };
-  const plain = (name: string, client: unknown, lead: unknown[] = []) => ({
-    name,
-    client,
-    listAll: "listAll",
-    getAll: "getAll",
-    page: "list",
-    lead,
-  });
-  return [
-    plain("agent.runs", exa.agent.runs),
-    { ...plain("beta.agent.runs", exa.beta.agent.runs), extra: betas },
-    {
-      ...plain("beta.agent.monitors", exa.beta.agent.monitors),
-      extra: betas,
-    },
-    {
-      ...plain("beta.agent.monitors.entities", exa.beta.agent.monitors.entities, [
-        "mon_1",
-      ]),
-      extra: betas,
-    },
-    {
-      ...plain("beta.agent.monitors.changes", exa.beta.agent.monitors.changes, [
-        "mon_1",
-      ]),
-      extra: betas,
-    },
-    plain("monitors", exa.monitors),
-    plain("monitors.runs", exa.monitors.runs, ["sm_1"]),
-    plain("websets", exa.websets),
-    plain("websets.events", exa.websets.events),
-    plain("websets.imports", exa.websets.imports),
-    plain("websets.items", exa.websets.items, ["ws_1"]),
-    plain("websets.monitors", exa.websets.monitors),
-    plain("websets.webhooks", exa.websets.webhooks),
-    {
-      ...plain("websets.webhooks attempts", exa.websets.webhooks, ["wh_1"]),
-      listAll: "listAllAttempts",
-      getAll: "getAllAttempts",
-      page: "listAttempts",
-    },
-  ];
-};
+const plain = (
+  name: string,
+  client: (exa: Exa) => unknown,
+  path: string,
+  lead: unknown[] = []
+): Case => ({ name, client, path, listAll: "listAll", getAll: "getAll", lead });
 
-// Serves two pages and records each call's arguments as they were when it was
-// made.
-const twoPages = (client: unknown, page: string) => {
-  const pages = [
-    { data: ["a", "b"], hasMore: true, nextCursor: "c1" },
-    { data: ["c"], hasMore: false, nextCursor: null },
-  ];
-  const calls: unknown[][] = [];
-  vi.spyOn(client as Lister, page).mockImplementation(async (...args) => {
-    calls.push(args.map((arg) => (typeof arg === "object" ? { ...arg } : arg)));
-    return pages[calls.length - 1];
-  });
-  return calls;
-};
+const cases: Case[] = [
+  plain("agent.runs", (exa) => exa.agent.runs, "/agent/runs"),
+  {
+    ...plain("beta.agent.runs", (exa) => exa.beta.agent.runs, "/agent/runs"),
+    beta: "test-beta",
+  },
+  {
+    ...plain(
+      "beta.agent.monitors",
+      (exa) => exa.beta.agent.monitors,
+      "/agent/monitors"
+    ),
+    beta: AGENT_MONITORS_BETA_HEADER,
+  },
+  {
+    ...plain(
+      "beta.agent.monitors.entities",
+      (exa) => exa.beta.agent.monitors.entities,
+      "/agent/monitors/mon_1/entities",
+      ["mon_1"]
+    ),
+    beta: AGENT_MONITORS_BETA_HEADER,
+  },
+  {
+    ...plain(
+      "beta.agent.monitors.changes",
+      (exa) => exa.beta.agent.monitors.changes,
+      "/agent/monitors/mon_1/changes",
+      ["mon_1"]
+    ),
+    beta: AGENT_MONITORS_BETA_HEADER,
+  },
+  plain("monitors", (exa) => exa.monitors, "/monitors"),
+  plain("monitors.runs", (exa) => exa.monitors.runs, "/monitors/sm_1/runs", [
+    "sm_1",
+  ]),
+  plain("websets", (exa) => exa.websets, "/websets/v0/websets"),
+  plain("websets.events", (exa) => exa.websets.events, "/websets/v0/events"),
+  plain("websets.imports", (exa) => exa.websets.imports, "/websets/v0/imports"),
+  plain(
+    "websets.items",
+    (exa) => exa.websets.items,
+    "/websets/v0/websets/ws_1/items",
+    ["ws_1"]
+  ),
+  plain("websets.monitors", (exa) => exa.websets.monitors, "/websets/v0/monitors"),
+  plain("websets.webhooks", (exa) => exa.websets.webhooks, "/websets/v0/webhooks"),
+  {
+    ...plain(
+      "websets.webhooks attempts",
+      (exa) => exa.websets.webhooks,
+      "/websets/v0/webhooks/wh_1/attempts",
+      ["wh_1"]
+    ),
+    listAll: "listAllAttempts",
+    getAll: "getAllAttempts",
+  },
+];
+
+const TWO_PAGES = [
+  { data: ["a", "b"], hasMore: true, nextCursor: "c1" },
+  { data: ["c"], hasMore: false, nextCursor: null },
+];
 
 describe("listAll and getAll", () => {
-  let exa: Exa;
+  describe.each(cases)("$name", (c) => {
+    const betas = c.beta === undefined ? {} : { betas: [c.beta] };
 
-  beforeEach(() => {
-    vi.restoreAllMocks();
-    exa = new Exa("test-key", "https://api.exa.ai");
-  });
-
-  cases(new Exa("test-key")).forEach(({ name }, index) => {
-    it(`${name}: listAll follows nextCursor until the last page`, async () => {
-      const c = cases(exa)[index];
-      const calls = twoPages(c.client, c.page);
-      const options = { limit: 2, cursor: "c0", ...c.extra };
+    it("listAll follows nextCursor until the last page", async () => {
+      const { exa, sent } = scriptedExa(TWO_PAGES);
+      const lister = c.client(exa) as Lister;
 
       const items: unknown[] = [];
-      for await (const item of (c.client as Lister)[c.listAll](
-        ...c.lead,
-        options
-      ) as AsyncIterable<unknown>) {
+      for await (const item of lister[c.listAll](...c.lead, {
+        limit: 2,
+        cursor: "c0",
+        ...betas,
+      }) as AsyncIterable<unknown>) {
         items.push(item);
       }
 
       expect(items).toEqual(["a", "b", "c"]);
-      expect(calls).toEqual([
-        [...c.lead, options],
-        [...c.lead, { ...options, cursor: "c1" }],
+      expect(sent.map((request) => [request.method, request.path])).toEqual([
+        ["GET", c.path],
+        ["GET", c.path],
       ]);
+      expect(sent.map((request) => request.query)).toEqual([
+        { limit: "2", cursor: "c0" },
+        { limit: "2", cursor: "c1" },
+      ]);
+      for (const request of sent) {
+        expect(request.headers.get("exa-beta")).toBe(c.beta ?? null);
+      }
     });
 
-    it(`${name}: getAll collects every page`, async () => {
-      const c = cases(exa)[index];
-      twoPages(c.client, c.page);
+    it("getAll collects every page", async () => {
+      const { exa } = scriptedExa(TWO_PAGES);
+      const lister = c.client(exa) as Lister;
 
-      const items = await (c.client as Lister)[c.getAll](...c.lead, {
-        ...c.extra,
-      });
+      const items = await lister[c.getAll](...c.lead, { ...betas });
 
       expect(items).toEqual(["a", "b", "c"]);
     });
   });
 
   it("stops when a page has more but no nextCursor", async () => {
-    const spy = vi
-      .spyOn(exa.websets as unknown as Lister, "list")
-      .mockResolvedValueOnce({ data: ["a"], hasMore: true, nextCursor: null });
+    const { exa, sent } = scriptedExa([
+      { data: ["a"], hasMore: true, nextCursor: null },
+    ]);
 
     expect(await exa.websets.getAll()).toEqual(["a"]);
-    expect(spy).toHaveBeenCalledTimes(1);
-  });
-
-  it("returns nothing for an empty first page", async () => {
-    const spy = vi
-      .spyOn(exa.websets as unknown as Lister, "list")
-      .mockResolvedValueOnce({ data: [], hasMore: false, nextCursor: null });
-
-    expect(await exa.websets.getAll()).toEqual([]);
-    expect(spy).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveLength(1);
   });
 });

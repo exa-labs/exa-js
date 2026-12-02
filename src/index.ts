@@ -420,8 +420,8 @@ function bodyWarnings(endpoint: string, body: unknown): ApiWarning[] {
  * @property {string} [startPublishedDate] - Start date for results based on published date.
  * @property {string} [endPublishedDate] - End date for results based on published date.
  * @property {string} [category] - A data category to focus on, with higher comprehensivity and data cleanliness.
- * @property {string[]} [includeText] - List of strings that must be present in webpage text of results. Currently only supports 1 string of up to 5 words.
- * @property {string[]} [excludeText] - List of strings that must not be present in webpage text of results. Currently only supports 1 string of up to 5 words.
+ * @property {string[]} [includeText] - Deprecated text filter for including results. Matching can be approximate. Put the phrase in quotes in the query and check returned text for exact mentions.
+ * @property {string[]} [excludeText] - Deprecated text filter for excluding results. Matching can be approximate. To exclude exact mentions, check returned text and discard matching results.
  * @property {string[]} [flags] - Experimental flags
  * @property {UserLocation} [userLocation] - The end user's location, as a two-letter ISO 3166-1 country code or an object. See {@link UserLocation}.
  * @property {boolean} [stream] - Whether to stream back OpenAI-style chat completion chunks. Use `streamSearch()` instead of `search({ stream: true })`.
@@ -496,6 +496,12 @@ type BaseRegularSearchOptions = BaseSearchOptions & {
    * Note: For object schemas, the API enforces max depth 2 and max 10 total properties.
    */
   outputSchema?: DeepOutputSchema;
+  /**
+   * Typed questions answered from the search results and returned in
+   * `decisions`, beside the usual `results`. Works with every search type,
+   * including `lite`. See {@link Decisions} for the limits.
+   */
+  decisions?: Decisions;
 };
 
 /**
@@ -543,6 +549,210 @@ export type DeepObjectOutputSchema = {
  * Note: For object schemas, the API enforces a maximum nesting depth of 2 and a maximum of 10 total properties.
  */
 export type DeepOutputSchema = DeepTextOutputSchema | DeepObjectOutputSchema;
+
+/**
+ * A statement that is true or false. Answered with the probability that it is true.
+ */
+export type DecisionNoulQuestion = {
+  type: "noul";
+  /** The question, in plain language. */
+  instructions: string;
+  /** What makes the statement true and what makes it false. */
+  criteria?: {
+    /** When the statement is true. */
+    true: string;
+    /** When the statement is false. */
+    false: string;
+  };
+};
+
+/**
+ * A pick among named options. Answered with one option and a probability for each.
+ */
+export type DecisionChoiceQuestion = {
+  type: "choice";
+  /** The question, in plain language. */
+  instructions: string;
+  /**
+   * 2 to 255 options. Each key is an option the answer can return, and each
+   * value describes when it applies.
+   */
+  criteria: Record<string, string>;
+};
+
+/**
+ * A rating against ordered levels. Answered with the probability-weighted mean of the level indices.
+ */
+export type DecisionScoreQuestion = {
+  type: "score";
+  /** The question, in plain language. */
+  instructions: string;
+  /** 2 to 10 levels, lowest first. Levels are indexed from 0. */
+  criteria: string[];
+};
+
+/** One question of a search's `decisions`, tagged by `type`. */
+export type DecisionQuestion =
+  | DecisionNoulQuestion
+  | DecisionChoiceQuestion
+  | DecisionScoreQuestion;
+
+/**
+ * Typed questions answered from the search results and returned in
+ * `decisions`, beside the usual `results`. Works with every search type,
+ * including `lite`. A request with `decisions` is rejected with a 400 error
+ * under HIPAA compliance.
+ */
+export type Decisions = {
+  /**
+   * 1 to 100 named questions. Each answer is returned under the question's
+   * name. Names are 1 to 64 letters, digits, underscores or hyphens. A
+   * question's name, instructions and criteria together are at most 5,000
+   * characters, and all questions' together at most 15,000.
+   */
+  questions: Record<string, DecisionQuestion>;
+  /**
+   * Guidance applied to every question, such as which sources to trust or how
+   * strictly to judge. At most 5,000 characters.
+   */
+  decisionPrompt?: string;
+};
+
+/** The answer to a `noul` question. */
+export type DecisionNoulAnswer = {
+  type: "noul";
+  /** Probability from 0 to 1 that the statement is true. */
+  noul: number;
+};
+
+/** The answer to a `choice` question. */
+export type DecisionChoiceAnswer = {
+  type: "choice";
+  /** The most likely option. */
+  choice: string;
+  /** The probability of each option, keyed by option. */
+  probabilities: Record<string, number>;
+  /** The model's confidence in the answer, from 0 to 1. */
+  confidence: number;
+};
+
+/** The answer to a `score` question. */
+export type DecisionScoreAnswer = {
+  type: "score";
+  /**
+   * Probability-weighted mean of the level indices, from 0 to the number of
+   * levels minus 1. Can be fractional.
+   */
+  score: number;
+  /**
+   * Each level's description from the question's `criteria`, keyed by the
+   * level's index from 0 as a string.
+   */
+  legend: Record<string, string>;
+  /** The probability of each level, keyed by the level's index as in `legend`. */
+  probabilities: Record<string, number>;
+  /** The model's confidence in the answer, from 0 to 1. */
+  confidence: number;
+};
+
+/**
+ * No answer for this question. Handle it as its own outcome, not as false,
+ * the first option or a zero score. When the response's `warnings` include one
+ * with code `DECISIONS_UNAVAILABLE` and path `/decisions`, the decision step
+ * failed and retrying the request may answer the question. Without that
+ * warning, Exa could not answer the question, usually because the results do
+ * not cover it. Retrying the request sometimes answers it.
+ */
+export type DecisionRefusal = {
+  type: "refusal";
+};
+
+/**
+ * An answer whose `type` this version of the SDK does not know. The API's
+ * original answer object is kept in `raw`, including its `type`.
+ */
+export type DecisionUnknownAnswer = {
+  type: "unknown";
+  raw: Record<string, unknown>;
+};
+
+/** The `DecisionAnswer` variants this version of the SDK knows. */
+export type KnownDecisionAnswer =
+  | DecisionNoulAnswer
+  | DecisionChoiceAnswer
+  | DecisionScoreAnswer
+  | DecisionRefusal;
+
+/**
+ * The answer to one question of a search's `decisions`, tagged by `type`.
+ * The set of answer types is open: unrecognized answer types are returned as
+ * {@link DecisionUnknownAnswer} (`type: "unknown"`, with the wire object in
+ * `raw`).
+ */
+export type DecisionAnswer = KnownDecisionAnswer | DecisionUnknownAnswer;
+
+const KNOWN_DECISION_ANSWER_TYPES = new Set([
+  "noul",
+  "choice",
+  "score",
+  "refusal",
+]);
+
+function normalizeSearchDecisions(raw: unknown): SearchDecisions | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return undefined;
+  }
+  const record = raw as Record<string, unknown>;
+  const rawAnswers = record.answers;
+  if (
+    typeof rawAnswers !== "object" ||
+    rawAnswers === null ||
+    Array.isArray(rawAnswers)
+  ) {
+    return undefined;
+  }
+  const answers: Record<string, DecisionAnswer> = {};
+  for (const [name, value] of Object.entries(
+    rawAnswers as Record<string, unknown>
+  )) {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      continue;
+    }
+    const obj = value as Record<string, unknown>;
+    if (
+      typeof obj.type === "string" &&
+      KNOWN_DECISION_ANSWER_TYPES.has(obj.type)
+    ) {
+      answers[name] = obj as DecisionAnswer;
+    } else {
+      answers[name] = { type: "unknown", raw: obj };
+    }
+  }
+  return { ...record, answers };
+}
+
+function normalizeSearchResponseDecisions<T extends { decisions?: unknown }>(
+  response: T
+): T {
+  if (response && typeof response === "object" && "decisions" in response) {
+    const normalized = normalizeSearchDecisions(response.decisions);
+    if (normalized !== undefined) {
+      return { ...response, decisions: normalized };
+    }
+  }
+  return response;
+}
+
+/**
+ * Answers to the request's `decisions`, made from the highlights of up to the
+ * top 20 results (fewer when `numResults` is lower). Probabilities, scores and
+ * confidence values are rounded to 4 decimal places.
+ * Returned when `decisions` is provided.
+ */
+export type SearchDecisions = {
+  /** One answer for every question, keyed by the question's name. */
+  answers: Record<string, DecisionAnswer>;
+};
 
 /**
  * Contents options for deep search.
@@ -831,25 +1041,30 @@ export type CostDollarsContents = {
 /**
  * Represents the cost breakdown related to search. Fields are optional because
  * only non-zero costs are included.
- * @typedef {Object} CostDollarsSeearch
+ * @typedef {Object} CostDollarsSearch
  * @property {number} [neural] - The cost in dollars for neural search.
  * @property {number} [keyword] - The cost in dollars for keyword search.
  */
-export type CostDollarsSeearch = {
+export type CostDollarsSearch = {
   neural?: number;
   keyword?: number;
 };
 
 /**
+ * @deprecated Misspelled. Use {@link CostDollarsSearch}.
+ */
+export type CostDollarsSeearch = CostDollarsSearch;
+
+/**
  * Represents the total cost breakdown. Only non-zero costs are included.
  * @typedef {Object} CostDollars
  * @property {number} total - The total cost in dollars.
- * @property {CostDollarsSeearch} [search] - The cost breakdown for search.
+ * @property {CostDollarsSearch} [search] - The cost breakdown for search.
  * @property {CostDollarsContents} [contents] - The cost breakdown for contents.
  */
 export type CostDollars = {
   total: number;
-  search?: CostDollarsSeearch;
+  search?: CostDollarsSearch;
   contents?: CostDollarsContents;
 };
 
@@ -1034,8 +1249,13 @@ export type DeepSearchOutput = {
 /**
  * Known `ApiWarning` codes. The set is open, so handle codes you do not know.
  * - `IGNORED_FIELD`: the field at `path` is accepted and has no effect on the request.
+ * - `DECISIONS_UNAVAILABLE`: with `path` `/decisions`, the decision step failed and
+ *   its questions are answered with refusals. Retrying the request may answer them.
  */
-export type ApiWarningCode = "IGNORED_FIELD" | (string & {});
+export type ApiWarningCode =
+  | "IGNORED_FIELD"
+  | "DECISIONS_UNAVAILABLE"
+  | (string & {});
 
 /**
  * A warning the API returns about a request, such as a field it ignores. A
@@ -1093,6 +1313,7 @@ export type SearchNotice = {
  * @property {number} [searchTime] - Time taken for the search in milliseconds.
  * @property {SearchWarning[]} [warnings] - Notes about the search request, such as a field the API ignores. Absent when there are none.
  * @property {SearchNotice[]} [notices] - Notes about how the results were produced, written to be shown to a model. Absent when there are none.
+ * @property {SearchDecisions} [decisions] - Answers to the request's `decisions`, keyed by question name. Returned when `decisions` is provided.
  */
 export type SearchResponse<T extends ContentsOptions> = {
   results: SearchResult<T>[];
@@ -1118,6 +1339,11 @@ export type SearchResponse<T extends ContentsOptions> = {
    * `search` only, and absent when there are none.
    */
   notices?: SearchNotice[];
+  /**
+   * Answers to the request's `decisions`, keyed by question name. Returned
+   * when `decisions` is provided.
+   */
+  decisions?: SearchDecisions;
 };
 
 /** Error details for a failed content retrieval. */
@@ -1212,7 +1438,7 @@ export type AnswerStreamChunk = {
 
 /**
  * One chunk of a `streamSearch` response, with partial text (`content`), new
- * citations, or the request's `warnings`.
+ * citations, the request's `warnings`, or the answers to its `decisions`.
  */
 export type SearchStreamChunk = AnswerStreamChunk & {
   /**
@@ -1221,6 +1447,11 @@ export type SearchStreamChunk = AnswerStreamChunk & {
    * text.
    */
   warnings?: SearchWarning[];
+  /**
+   * Answers to the request's `decisions`. They arrive on one chunk of their
+   * own, after the streamed text and before the `costDollars` chunk.
+   */
+  decisions?: SearchDecisions;
 };
 
 /** One entry of a stream chunk's `citations`. */
@@ -1243,6 +1474,50 @@ function costDollarsOf(payload: unknown): CostDollars | undefined {
     return undefined;
   }
   return costDollars as CostDollars;
+}
+
+/**
+ * The JSON object a stream's `data: ` line carries, or undefined for any other
+ * line, `[DONE]`, a payload that is not JSON and JSON that is not an object.
+ */
+function dataLinePayload(line: string): Record<string, any> | undefined {
+  if (!line.startsWith("data: ")) return undefined;
+  const json = line.slice("data: ".length).trim();
+  if (!json || json === "[DONE]") return undefined;
+  let payload: unknown;
+  try {
+    payload = JSON.parse(json);
+  } catch {
+    return undefined;
+  }
+  return typeof payload === "object" && payload !== null && !Array.isArray(payload)
+    ? (payload as Record<string, any>)
+    : undefined;
+}
+
+/**
+ * The payloads of a stream's `data: ` lines, in order, including a last line
+ * the body ends on without a newline. The caller owns the reader and cancels
+ * it when it stops.
+ */
+async function* streamDataPayloads(
+  reader: ReadableStreamDefaultReader<Uint8Array>
+): AsyncGenerator<Record<string, any>> {
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() || "";
+    for (const line of lines) {
+      const payload = dataLinePayload(line);
+      if (payload) yield payload;
+    }
+  }
+  const payload = dataLinePayload(buffer);
+  if (payload) yield payload;
 }
 
 /**
@@ -1364,8 +1639,11 @@ export class Exa {
   private headers: Headers;
   /** Supplies the `x-api-key` of each request when `apiKey` is a function. */
   private readonly apiKeySource: ApiKeySource | undefined;
-  /** `options.fetch`, or the default `fetch`, which sends every request. */
-  private readonly fetcher: typeof fetch;
+  /**
+   * `options.fetch`, or the default `fetch`, which sends every request.
+   * @internal
+   */
+  readonly fetcher: typeof fetch;
   /** Client-wide transport defaults; a per-call option overrides each field. */
 
   /**
@@ -1640,6 +1918,37 @@ export class Exa {
   }
 
   /**
+   * Returns the URL and the headers, before per-call options, of a request to
+   * `endpoint`. Each element of an array parameter is sent as its own
+   * `key=value` pair, an `undefined` parameter is left out, and the URL has
+   * no `?` when no parameter is left.
+   */
+  private requestTarget(
+    endpoint: string,
+    params: Record<string, unknown> | undefined,
+    headers: Record<string, string> | undefined
+  ): { url: string; combinedHeaders: Record<string, string> } {
+    const searchParams = new URLSearchParams();
+    for (const [key, value] of Object.entries(params ?? {})) {
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          searchParams.append(key, String(item));
+        }
+      } else if (value !== undefined) {
+        searchParams.append(key, String(value));
+      }
+    }
+    const query = searchParams.toString();
+    const url = this.baseURL + endpoint + (query === "" ? "" : `?${query}`);
+
+    const combinedHeaders: Record<string, string> = {};
+    this.headers.forEach((value, key) => {
+      combinedHeaders[key] = value;
+    });
+    return { url, combinedHeaders: { ...combinedHeaders, ...headers } };
+  }
+
+  /**
    * Makes a request to the Exa API.
    * @param {string} endpoint - The API endpoint to call.
    * @param {string} method - The HTTP method to use.
@@ -1661,37 +1970,11 @@ export class Exa {
     requestOptions?: RequestOptions
   ): Promise<T> {
     body = mergeRequestBody(method, body, requestOptions?.body);
-    params = mergeRequestQuery(params, requestOptions?.query);
-
-    // Build URL with query parameters if provided
-    let url = this.baseURL + endpoint;
-    if (params && Object.keys(params).length > 0) {
-      const searchParams = new URLSearchParams();
-      for (const [key, value] of Object.entries(params)) {
-        if (Array.isArray(value)) {
-          for (const item of value) {
-            searchParams.append(key, item);
-          }
-        } else if (value !== undefined) {
-          searchParams.append(key, String(value));
-        }
-      }
-      url += `?${searchParams.toString()}`;
-    }
-
-    let combinedHeaders: Record<string, string> = {};
-
-    if (this.headers instanceof HeadersImpl) {
-      this.headers.forEach((value, key) => {
-        combinedHeaders[key] = value;
-      });
-    } else {
-      combinedHeaders = { ...(this.headers as Record<string, string>) };
-    }
-
-    if (headers) {
-      combinedHeaders = { ...combinedHeaders, ...headers };
-    }
+    const { url, combinedHeaders } = this.requestTarget(
+      endpoint,
+      mergeRequestQuery(params, requestOptions?.query),
+      headers
+    );
 
     const { signal, dispose, toRequestError } = resolveRequestSignal(
       withClientDefaults(this, requestOptions)
@@ -1760,37 +2043,11 @@ export class Exa {
     body = mergeRequestBody(method, body, requestOptions?.body) as
       | Record<string, unknown>
       | undefined;
-    queryParams = mergeRequestQuery(queryParams, requestOptions?.query);
-
-    let url = this.baseURL + endpoint;
-
-    if (queryParams) {
-      const searchParams = new URLSearchParams();
-      for (const [key, value] of Object.entries(queryParams)) {
-        if (Array.isArray(value)) {
-          for (const item of value) {
-            searchParams.append(key, String(item));
-          }
-        } else if (value !== undefined) {
-          searchParams.append(key, String(value));
-        }
-      }
-      url += `?${searchParams.toString()}`;
-    }
-
-    let combinedHeaders: Record<string, string> = {};
-
-    if (this.headers instanceof HeadersImpl) {
-      this.headers.forEach((value, key) => {
-        combinedHeaders[key] = value;
-      });
-    } else {
-      combinedHeaders = { ...(this.headers as Record<string, string>) };
-    }
-
-    if (headers) {
-      combinedHeaders = { ...combinedHeaders, ...headers };
-    }
+    const { url, combinedHeaders } = this.requestTarget(
+      endpoint,
+      mergeRequestQuery(queryParams, requestOptions?.query),
+      headers
+    );
 
     const { signal, dispose, needsDispose, stopTimeout, toRequestError } =
       resolveRequestSignal(withClientDefaults(this, requestOptions));
@@ -1976,7 +2233,7 @@ export class Exa {
       requestOptions
     );
     if (transport) {
-      return await this.request(
+      const response = await this.request<SearchResponse<T | { text: true } | {}>>(
         "/search",
         "POST",
         body,
@@ -1984,10 +2241,22 @@ export class Exa {
         betaHeaders,
         transport
       );
+      return normalizeSearchResponseDecisions(response);
     }
-    return betaHeaders
-      ? await this.request("/search", "POST", body, undefined, betaHeaders)
-      : await this.request("/search", "POST", body);
+    const response = betaHeaders
+      ? await this.request<SearchResponse<T | { text: true } | {}>>(
+          "/search",
+          "POST",
+          body,
+          undefined,
+          betaHeaders
+        )
+      : await this.request<SearchResponse<T | { text: true } | {}>>(
+          "/search",
+          "POST",
+          body
+        );
+    return normalizeSearchResponseDecisions(response);
   }
 
   /**
@@ -1995,8 +2264,9 @@ export class Exa {
    *
    * Each iteration yields a chunk with partial text (`content`) or new citations.
    * When the API returns `warnings` about the request, one chunk after the text
-   * carries them. The last chunk carries the request's cost breakdown
-   * (`costDollars`).
+   * carries them. When the request has `decisions`, a chunk near the end
+   * carries their answers. The last chunk carries the request's cost
+   * breakdown (`costDollars`).
    * Use this if you'd like to read synthesized search output incrementally.
    * The `lite` search type does not support streaming.
    *
@@ -2010,15 +2280,20 @@ export class Exa {
    */
   streamSearch<Type extends string = never>(
     query: string,
-    options?: StreamSearchOptions<Type> & {
-      contents?: ContentsOptions | false | null | undefined;
-    },
+    options?: StreamSearchOptions<Type> &
+      BetaOptions & {
+        contents?: ContentsOptions | false | null | undefined;
+      },
     requestOptions?: RequestOptions
   ): AsyncGenerator<SearchStreamChunk> {
     return this.streamChatCompletions(
       "/search",
       { ...this.buildSearchRequestBody(query, options), stream: true },
-      mergeRequestOptions(pickRequestOptions(options), requestOptions)
+      mergeRequestOptions(
+        { headers: headersForBetas(options?.betas) },
+        pickRequestOptions(options),
+        requestOptions
+      )
     );
   }
 
@@ -2040,7 +2315,10 @@ export class Exa {
    */
   async searchAndContents<T extends ContentsOptions>(
     query: string,
-    options?: RegularSearchOptions & T & ExclusiveFreshnessOptions<T>,
+    options?: RegularSearchOptions &
+      BetaOptions &
+      T &
+      ExclusiveFreshnessOptions<T>,
     requestOptions?: RequestOptions
   ): Promise<SearchResponse<T>> {
     const { contentsOptions, restOptions } =
@@ -2060,12 +2338,18 @@ export class Exa {
     };
     // The method called decides whether the response streams.
     delete body.stream;
-    return await this.requestWithOptions(
+    delete body.betas;
+    const response = await this.requestWithOptions<SearchResponse<T>>(
       "/search",
       "POST",
       body,
-      mergeRequestOptions(pickRequestOptions(options), requestOptions)
+      mergeRequestOptions(
+        { headers: headersForBetas(options?.betas) },
+        pickRequestOptions(options),
+        requestOptions
+      )
     );
+    return normalizeSearchResponseDecisions(response);
   }
 
   /**
@@ -2492,58 +2776,14 @@ export class Exa {
       );
     }
 
-    const decoder = new TextDecoder();
-    let buffer = "";
-
     try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() || "";
-
-        for (const line of lines) {
-          if (!line.startsWith("data: ")) continue;
-
-          const jsonStr = line.replace(/^data:\s*/, "").trim();
-          if (!jsonStr || jsonStr === "[DONE]") {
-            continue;
-          }
-
-          let chunkData: any;
-          try {
-            chunkData = JSON.parse(jsonStr);
-          } catch (err) {
-            continue;
-          }
-
-          this.reportWarnings(endpoint, "POST", chunkData, requestIdHeader);
-          const error = streamErrorOf(chunkData, endpoint, requestIdHeader);
-          if (error) {
-            throw error;
-          }
-          yield* this.payloadChunks(chunkData);
+      for await (const chunkData of streamDataPayloads(reader)) {
+        this.reportWarnings(endpoint, "POST", chunkData, requestIdHeader);
+        const error = streamErrorOf(chunkData, endpoint, requestIdHeader);
+        if (error) {
+          throw error;
         }
-      }
-
-      if (buffer.startsWith("data: ")) {
-        const leftover = buffer.replace(/^data:\s*/, "").trim();
-        if (leftover && leftover !== "[DONE]") {
-          let error: ExaError | undefined;
-          try {
-            const chunkData = JSON.parse(leftover);
-            this.reportWarnings(endpoint, "POST", chunkData, requestIdHeader);
-            error = streamErrorOf(chunkData, endpoint, requestIdHeader);
-            if (!error) {
-              yield* this.payloadChunks(chunkData);
-            }
-          } catch (e) {}
-          if (error) {
-            throw error;
-          }
-        }
+        yield* this.payloadChunks(chunkData);
       }
     } finally {
       // Cancel so rawRequest can release signal listeners and timers even if
@@ -2559,8 +2799,9 @@ export class Exa {
   /**
    * The chunks for a response the API sent whole as JSON instead of streaming
    * it. The first carries its `results` as `citations`. The rest are the
-   * chunks `payloadChunks` makes of the whole payload: its `warnings`, then
-   * its `costDollars`. A chunk with nothing in it is left out, as in a stream.
+   * chunks `payloadChunks` makes of the whole payload: its `warnings` and
+   * `decisions`, then its `costDollars`. A chunk with nothing in it is left
+   * out, as in a stream.
    */
   private *jsonResponseChunks(payload: unknown): Generator<SearchStreamChunk> {
     if (typeof payload !== "object" || payload === null) {
@@ -2582,7 +2823,7 @@ export class Exa {
    */
   private *payloadChunks(chunkData: any): Generator<SearchStreamChunk> {
     const chunk = this.processChunk(chunkData);
-    if (chunk.content || chunk.citations || chunk.warnings) {
+    if (chunk.content || chunk.citations || chunk.warnings || chunk.decisions) {
       yield chunk;
     }
     const costDollars = costDollarsOf(chunkData);
@@ -2594,7 +2835,8 @@ export class Exa {
   /**
    * Parses one stream payload into a chunk. `warnings` is set only when the
    * payload carries a non-empty `warnings` array, which `/search` sends on its
-   * `results` event.
+   * `results` event. `decisions` is set only when the payload carries a
+   * `decisions` object, which `/search` sends on its `done` event.
    */
   private processChunk(chunkData: any): SearchStreamChunk {
     let content: string | undefined;
@@ -2628,12 +2870,15 @@ export class Exa {
       }));
     }
 
+    const chunk: SearchStreamChunk = { content, citations };
     if (Array.isArray(chunkData.warnings) && chunkData.warnings.length > 0) {
-      const warnings: SearchWarning[] = chunkData.warnings;
-      return { content, citations, warnings };
+      chunk.warnings = chunkData.warnings;
     }
-
-    return { content, citations };
+    const decisions = normalizeSearchDecisions(chunkData.decisions);
+    if (decisions !== undefined) {
+      chunk.decisions = decisions;
+    }
+    return chunk;
   }
 
   private async parseSSEStream<T>(response: Response): Promise<T> {
@@ -2646,37 +2891,15 @@ export class Exa {
       );
     }
 
-    const decoder = new TextDecoder();
-    let buffer = "";
     try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() || "";
-
-        for (const line of lines) {
-          if (!line.startsWith("data: ")) continue;
-          const jsonStr = line.replace(/^data:\s*/, "").trim();
-          if (!jsonStr || jsonStr === "[DONE]") continue;
-
-          let chunk: any;
-          try {
-            chunk = JSON.parse(jsonStr);
-          } catch {
-            continue;
-          }
-
-          if (chunk.tag === "complete") return chunk.data as T;
-          if (chunk.tag === "error") {
-            throw new ExaError(
-              chunk.error?.message || "Unknown error",
-              HttpStatusCode.InternalServerError,
-              new Date().toISOString()
-            );
-          }
+      for await (const chunk of streamDataPayloads(reader)) {
+        if (chunk.tag === "complete") return chunk.data as T;
+        if (chunk.tag === "error") {
+          throw new ExaError(
+            chunk.error?.message || "Unknown error",
+            HttpStatusCode.InternalServerError,
+            new Date().toISOString()
+          );
         }
       }
 

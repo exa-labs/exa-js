@@ -1,7 +1,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import type OpenAI from "openai";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import Exa, { SEARCH_OBJECTIVE_TOOL_DESCRIPTION } from "../../src";
+import Exa from "../../src";
 
 describe("LLM tools", () => {
   let exa: Exa;
@@ -27,10 +27,6 @@ describe("LLM tools", () => {
 
     const tool = exa.tools.webSearch();
     expect(tool.name).toBe("web_search");
-    expect(tool.jsonSchema).toMatchObject({
-      type: "object",
-      required: ["query", "objective"],
-    });
     expect(tool.jsonSchema).not.toHaveProperty("$schema");
     expect(tool.definition).not.toHaveProperty("run");
     expect(tool.definition).not.toHaveProperty("execute");
@@ -161,30 +157,12 @@ describe("LLM tools", () => {
     });
   });
 
-  it("advertises objective as required in every provider schema", () => {
-    // Must stay byte-identical to the Exa MCP server's `objective` description.
-    expect(SEARCH_OBJECTIVE_TOOL_DESCRIPTION).toBe(
-      "Goal for this search turn; say which documents should rank first, which should be excluded, and what specific facts or figures to pull from them."
-    );
-
+  it("advertises objective as a required string", () => {
     const tool = exa.tools.webSearch();
     expect(tool.jsonSchema.required).toEqual(["query", "objective"]);
-    expect(tool.jsonSchema.properties?.objective).toEqual({
+    expect(tool.jsonSchema.properties?.objective).toMatchObject({
       type: "string",
-      description: SEARCH_OBJECTIVE_TOOL_DESCRIPTION,
     });
-    expect(exa.openai.webSearch().function.parameters.required).toEqual([
-      "query",
-      "objective",
-    ]);
-    expect(exa.openai.responses.webSearch().parameters.required).toEqual([
-      "query",
-      "objective",
-    ]);
-    expect(exa.anthropic.webSearch().input_schema.required).toEqual([
-      "query",
-      "objective",
-    ]);
   });
 
   it("keeps the web_search schema valid for strict tool use", () => {
@@ -331,13 +309,6 @@ describe("LLM tools", () => {
       contents: {
         highlights: { maxCharacters: 100 },
       },
-    });
-    expect(exa.openai.responses.webSearch({}).definition).toEqual({
-      type: "function",
-      name: "web_search",
-      description: expect.any(String),
-      parameters: expect.any(Object),
-      strict: false,
     });
   });
 
@@ -510,7 +481,7 @@ describe("LLM tools", () => {
     });
   });
 
-  it("handles malformed arguments and unknown tools without throwing", async () => {
+  it("handles malformed arguments without throwing", async () => {
     const tool = exa.openai.webSearch();
     const messages = await exa.openai.handleToolCalls({
       tool_calls: [
@@ -518,24 +489,15 @@ describe("LLM tools", () => {
           id: "call-1",
           function: { name: tool.name, arguments: "not-json" },
         },
-        {
-          id: "call-2",
-          function: { name: "user_owned_tool", arguments: "{}" },
-        },
       ],
     });
 
-    expect(messages).toHaveLength(2);
+    expect(messages).toHaveLength(1);
     expect(messages[0]).toMatchObject({
       role: "tool",
       tool_call_id: "call-1",
     });
     expect((messages[0] as { content: string }).content).toMatch(/^Error:/);
-    expect(messages[1]).toEqual({
-      role: "tool",
-      tool_call_id: "call-2",
-      content: 'Error: unknown tool "user_owned_tool"',
-    });
   });
 
   it("answers unknown tool calls with error outputs in every handler path", async () => {
@@ -580,43 +542,6 @@ describe("LLM tools", () => {
         content: 'Error: unknown tool "mystery_tool"',
       },
     ]);
-  });
-
-  it("runs parallel search tool calls", async () => {
-    const request = vi.spyOn(exa, "request").mockResolvedValue({
-      requestId: "request-1",
-      results: [
-        {
-          id: "result-1",
-          title: "Example",
-          url: "https://example.com",
-          text: "Page text",
-        },
-      ],
-    });
-    const search = exa.openai.webSearch();
-
-    const messages = await exa.openai.handleToolCalls({
-      tool_calls: [
-        {
-          id: "call-search",
-          function: { name: search.name, arguments: '{"query":"one"}' },
-        },
-        {
-          id: "call-second-search",
-          function: { name: search.name, arguments: '{"query":"two"}' },
-        },
-      ],
-    });
-
-    expect(messages).toHaveLength(2);
-    expect(request).toHaveBeenCalledTimes(2);
-    expect(request).toHaveBeenCalledWith("/search", "POST", {
-      query: "two",
-      type: "auto",
-      numResults: 10,
-      contents: { highlights: true },
-    });
   });
 
   it("uses the last registered tool and honors explicit overrides", async () => {

@@ -25,7 +25,7 @@ import {
  */
 export interface WaitUntilCompletedOptions {
   /**
-   * Maximum time to wait in milliseconds (default: 5 minutes)
+   * Maximum time to wait in milliseconds (default: 30 minutes)
    */
   timeout?: number;
   /**
@@ -171,11 +171,14 @@ export class ImportsClient extends WebsetsBaseClient {
       withClientDefaults(this.client, scoped.requestOptions)
     );
     try {
-      const uploadResponse = await fetch(importResponse.uploadUrl, {
-        method: "PUT",
-        body: csvBytes as BodyInit,
-        signal: upload.signal,
-      });
+      const uploadResponse = await this.client.fetcher(
+        importResponse.uploadUrl,
+        {
+          method: "PUT",
+          body: csvBytes as BodyInit,
+          signal: upload.signal,
+        }
+      );
 
       if (!uploadResponse.ok) {
         const errorText = await uploadResponse.text();
