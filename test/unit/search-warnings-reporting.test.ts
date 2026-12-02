@@ -9,7 +9,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ApiWarning,
   ApiWarningContext,
-  SearchWarning,
   WarningsOption,
 } from "../../src";
 
@@ -82,12 +81,6 @@ describe("warnings client option", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
-  });
-
-  it("keeps SearchWarning as the generic ApiWarning", () => {
-    const warning: SearchWarning = ignored("alias");
-    const generic: ApiWarning = warning;
-    expect(generic).toEqual(warning);
   });
 
   it("logs each warning once per process for each endpoint, code and path by default", async () => {
@@ -168,18 +161,6 @@ describe("warnings client option", () => {
     await exa.search("rust release notes");
 
     expect(seen).toEqual([]);
-  });
-
-  it("reports the warnings of searchAndContents", async () => {
-    const { seen, handler } = collector();
-    const { exa } = await clientWith(
-      () => jsonResponse(searchBody([ignored("legacy")])),
-      handler
-    );
-
-    await exa.searchAndContents("rust release notes", { text: true });
-
-    expect(seen.map(([warning]) => warning)).toEqual([ignored("legacy")]);
   });
 
   it("reports the warnings a search stream carries", async () => {

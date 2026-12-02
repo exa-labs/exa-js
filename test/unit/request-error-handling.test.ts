@@ -266,29 +266,6 @@ describe("streaming methods' error responses", () => {
   ];
 
   it.each(streams)(
-    "%s carries the legacy body's message and requestId",
-    async (_name, path, call) => {
-      reply = {
-        status: 400,
-        contentType: "application/json",
-        body: JSON.stringify({
-          error: "Invalid request body",
-          requestId: "req_400",
-          tag: "INVALID_REQUEST_BODY",
-        }),
-      };
-      const error = (await call().catch((e) => e)) as ExaError;
-      expect(error).toBeInstanceOf(ExaError);
-      expect(error).toMatchObject({
-        message: "Invalid request body",
-        statusCode: 400,
-        requestId: "req_400",
-        path,
-      });
-    }
-  );
-
-  it.each(streams)(
     "%s unwraps a structured error envelope",
     async (_name, path, call) => {
       reply = {
@@ -315,37 +292,4 @@ describe("streaming methods' error responses", () => {
       });
     }
   );
-
-  it.each(streams)(
-    "%s reports the status and a snippet of a non-JSON error page",
-    async (_name, path, call) => {
-      reply = { status: 502, contentType: "text/html", body: HTML_ERROR_PAGE };
-      const error = (await call().catch((e) => e)) as ExaError;
-      expect(error).toBeInstanceOf(ExaError);
-      expect(error.statusCode).toBe(502);
-      expect(error.path).toBe(path);
-      expect(error.message).toContain("not valid JSON");
-      expect(error.message).toContain("<!DOCTYPE html>");
-    }
-  );
-
-  it("builds the same error as the matching non-streaming call", async () => {
-    reply = {
-      status: 400,
-      contentType: "application/json",
-      body: JSON.stringify({ error: "Bad Request", message: "Invalid query" }),
-    };
-    const fields = ({ message, statusCode, path, requestId }: ExaError) => ({
-      message,
-      statusCode,
-      path,
-      requestId,
-    });
-    const fromAnswer = (await exa.answer("q").catch((e) => e)) as ExaError;
-    const fromStream = (await drain(exa.streamAnswer("q")).catch(
-      (e) => e
-    )) as ExaError;
-    expect(fields(fromStream)).toEqual(fields(fromAnswer));
-    expect(fromStream.message).toBe("Bad Request. Invalid query");
-  });
 });

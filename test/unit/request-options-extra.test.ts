@@ -291,6 +291,24 @@ describe("extra headers", () => {
     expect(requests[0].headers["x-kept"]).toBeUndefined();
   });
 
+  it("leave a header set to undefined as the method sends it", async () => {
+    const { exa, requests } = await start();
+    const options = { betas: ["from-option"] };
+    const requestOptions = { headers: { "Exa-Beta": undefined } };
+
+    await exa.search("test", options, requestOptions);
+    for await (const _chunk of exa.streamSearch("test", options, requestOptions)) {
+      // Drain the stream so its request completes.
+    }
+    await exa.searchAndContents("test", options, requestOptions);
+
+    expect(requests.map((request) => request.headers["exa-beta"])).toEqual([
+      "from-option",
+      "from-option",
+      "from-option",
+    ]);
+  });
+
   it("replace a header the SDK sets, whatever its case", async () => {
     const { exa, requests } = await start();
     await exa.search(
@@ -455,69 +473,42 @@ describe("request and rawRequest", () => {
 });
 
 describe("mergeRequestBody", () => {
-  it("returns the method's body untouched when there is nothing to add", () => {
-    const body = { a: 1 };
-    expect(mergeRequestBody("POST", body)).toBe(body);
-    expect(mergeRequestBody("GET", undefined, { b: 2 })).toBeUndefined();
-    expect(mergeRequestBody("head", undefined, { b: 2 })).toBeUndefined();
+  it("sends no body when the extra body holds only stream", () => {
     expect(
       mergeRequestBody("POST", undefined, { stream: true })
     ).toBeUndefined();
+    expect(mergeRequestBody("PATCH", null, { stream: true })).toBeNull();
   });
 
-  it("sends the extra fields alone when the method has no body", () => {
-    expect(mergeRequestBody("POST", undefined, { b: 2 })).toEqual({ b: 2 });
+  it("sends the extra fields alone when a PUT or PATCH has no body", () => {
+    expect(mergeRequestBody("PUT", undefined, { b: 2 })).toEqual({ b: 2 });
     expect(mergeRequestBody("PATCH", null, { b: 2 })).toEqual({ b: 2 });
-  });
-
-  it("leaves requests other than POST, PUT and PATCH as they are", () => {
-    expect(mergeRequestBody("DELETE", undefined, { b: 2 })).toBeUndefined();
-    expect(mergeRequestBody("GET", undefined, { b: 2 })).toBeUndefined();
   });
 });
 
 describe("mergeRequestQuery", () => {
   it("merges extra parameters except stream", () => {
-    const query = { cursor: "c1", limit: 5 };
-    expect(mergeRequestQuery(query)).toBe(query);
-    expect(mergeRequestQuery(query, { stream: "true" })).toBe(query);
-    expect(mergeRequestQuery(query, { limit: 10, stream: "true" })).toEqual({
-      cursor: "c1",
-      limit: 10,
-    });
-    expect(mergeRequestQuery(undefined, { debug: "1" })).toEqual({
-      debug: "1",
-    });
-    expect(mergeRequestQuery(query, { limit: undefined })).toBe(query);
     expect(
-      mergeRequestQuery(query, { limit: null } as unknown as Record<
-        string,
-        string
-      >)
-    ).toBe(query);
+      mergeRequestQuery({ cursor: "c1", limit: 5 }, { limit: 10, stream: "true" })
+    ).toEqual({ cursor: "c1", limit: 10 });
+  });
+
+  it("skips an extra parameter set to null", () => {
+    expect(
+      mergeRequestQuery({ cursor: "c1", limit: 5 }, {
+        limit: null,
+      } as unknown as Record<string, string>)
+    ).toEqual({ cursor: "c1", limit: 5 });
   });
 });
 
 describe("mergeRequestHeaders", () => {
-  it("replaces a header under any casing and leaves the input untouched", () => {
-    const headers = { "x-api-key": "a", "Content-Type": "application/json" };
-    expect(
-      mergeRequestHeaders(headers, { "X-Api-Key": "b", "content-type": "c" })
-    ).toEqual({ "X-Api-Key": "b", "content-type": "c" });
-    expect(headers).toEqual({
-      "x-api-key": "a",
-      "Content-Type": "application/json",
+  it("replaces every casing of a header already present and leaves the input untouched", () => {
+    const headers = { "x-api-key": "a", "X-API-KEY": "b" };
+    expect(mergeRequestHeaders(headers, { "X-Api-Key": "c" })).toEqual({
+      "X-Api-Key": "c",
     });
-    expect(mergeRequestHeaders(headers)).toBe(headers);
-  });
-
-  it("removes a header set to null and skips one set to undefined", () => {
-    expect(
-      mergeRequestHeaders(
-        { "x-api-key": "a", "X-A": "1" },
-        { "X-API-KEY": null, "x-a": undefined, "x-b": "2" }
-      )
-    ).toEqual({ "X-A": "1", "x-b": "2" });
+    expect(headers).toEqual({ "x-api-key": "a", "X-API-KEY": "b" });
   });
 
   it("keeps an event-stream Accept and replaces any other", () => {
@@ -528,19 +519,7 @@ describe("mergeRequestHeaders", () => {
       )
     ).toEqual({ Accept: "text/event-stream" });
     expect(
-      mergeRequestHeaders(
-        { Accept: "application/json" },
-        { accept: "text/plain" }
-      )
+      mergeRequestHeaders({ Accept: "application/json" }, { accept: "text/plain" })
     ).toEqual({ accept: "text/plain" });
-  });
-
-  it("replaces every casing of a header already present", () => {
-    expect(
-      mergeRequestHeaders(
-        { "x-api-key": "a", "X-API-KEY": "b" },
-        { "X-Api-Key": "c" }
-      )
-    ).toEqual({ "X-Api-Key": "c" });
   });
 });

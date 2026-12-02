@@ -1,90 +1,80 @@
-import {
-  SearchMonitorRunsClient,
-  SearchMonitorsClient,
-} from "../../src/monitors/client";
-import {
-  AgentBetaRunEventsClient,
-  AgentBetaRunsClient,
-  AgentRunsClient,
-  AgentRunEventsClient,
-} from "../../src/agent/client";
-import {
-  AgentMonitorChangesClient,
-  AgentMonitorEntitiesClient,
-  AgentMonitorBacktestsClient,
-  AgentMonitorsClient,
-} from "../../src/agent/monitors/client";
-import { WebsetsBaseClient } from "../../src/websets/base";
-import { WebsetsClient } from "../../src/websets/client";
-import { WebsetEnrichmentsClient } from "../../src/websets/enrichments";
-import { EventsClient } from "../../src/websets/events";
-import { WebsetItemsClient } from "../../src/websets/items";
-import {
-  WebsetMonitorRunsClient,
-  WebsetMonitorsClient,
-} from "../../src/websets/monitors";
-import { WebsetSearchesClient } from "../../src/websets/searches";
-import { WebsetWebhooksClient } from "../../src/websets/webhooks";
+import { vi } from "vitest";
+import Exa from "../../src";
+
+/** One request as the API receives it. */
+export interface SentRequest {
+  method: string;
+  url: URL;
+  /** The URL's path, without the query string. */
+  path: string;
+  /** The query parameters; a repeated parameter keeps its last value. */
+  query: Record<string, string>;
+  headers: Headers;
+  /** The JSON body, or undefined when none was sent. */
+  body: unknown;
+}
+
+/** A JSON body to answer with, or a whole `Response`. */
+export type Reply = unknown;
 
 /**
- * Helper type that exposes protected members for testing
+ * A `fetch` that records every request in `sent` and answers it with the
+ * next of `replies`, or with what `replies` returns for it: a `Response` as
+ * it is, anything else as a JSON body. A request beyond the list fails.
  */
-type WithProtectedAccess<T> = T & {
-  // Add access to the protected request method
-  request: WebsetsBaseClient["request"];
-};
-
-/**
- * Get safe access to the protected request method for testing
- * This avoids using 'as any' in tests
- */
-export function getProtectedClient<
-  T extends
-    | WebsetsClient
-    | WebsetItemsClient
-    | WebsetSearchesClient
-    | WebsetEnrichmentsClient
-    | WebsetMonitorsClient
-    | WebsetMonitorRunsClient
-    | WebsetWebhooksClient
-    | EventsClient
-    | SearchMonitorsClient
-    | SearchMonitorRunsClient
-    | AgentBetaRunsClient
-    | AgentBetaRunEventsClient
-    | AgentRunsClient
-    | AgentRunEventsClient
-    | AgentMonitorsClient
-    | AgentMonitorEntitiesClient
-    | AgentMonitorChangesClient
-    | AgentMonitorBacktestsClient,
->(client: T): WithProtectedAccess<T> {
-  return client as WithProtectedAccess<T>;
+export function scriptedFetch(
+  replies: Reply[] | ((request: SentRequest) => Reply)
+): { fetch: typeof fetch; sent: SentRequest[] } {
+  const sent: SentRequest[] = [];
+  const scripted: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const request: SentRequest = {
+      method: init?.method ?? "GET",
+      url,
+      path: url.pathname,
+      query: Object.fromEntries(url.searchParams),
+      headers: new Headers(init?.headers),
+      body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+    };
+    sent.push(request);
+    let reply: Reply;
+    if (typeof replies === "function") {
+      reply = replies(request);
+    } else if (sent.length <= replies.length) {
+      reply = replies[sent.length - 1];
+    } else {
+      throw new Error(`unscripted request: ${request.method} ${url.href}`);
+    }
+    if (reply instanceof Response) {
+      return reply;
+    }
+    return new Response(JSON.stringify(reply), {
+      headers: { "content-type": "application/json" },
+    });
+  };
+  return { fetch: scripted, sent };
 }
 
 /**
- * Helper function to get the protected client instance for testing
+ * Settles as `promise` does once the fake clock has advanced `ms`, so a
+ * poll's waits and timeout pass without real time. Call
+ * `vi.useFakeTimers()` first.
  */
-export function getProtectedClientInstance(
-  client:
-    | WebsetsClient
-    | WebsetItemsClient
-    | WebsetSearchesClient
-    | WebsetEnrichmentsClient
-    | WebsetMonitorsClient
-    | WebsetMonitorRunsClient
-    | WebsetWebhooksClient
-    | EventsClient
-    | SearchMonitorsClient
-    | SearchMonitorRunsClient
-    | AgentBetaRunsClient
-    | AgentBetaRunEventsClient
-    | AgentRunsClient
-    | AgentRunEventsClient
-    | AgentMonitorsClient
-    | AgentMonitorEntitiesClient
-    | AgentMonitorChangesClient
-    | AgentMonitorBacktestsClient
-) {
-  return client;
+export async function afterFakeTime<T>(
+  promise: Promise<T>,
+  ms: number
+): Promise<T> {
+  // Handled here so a rejection while the clock advances is not reported
+  // as unhandled; the caller still awaits the returned promise.
+  promise.catch(() => undefined);
+  await vi.advanceTimersByTimeAsync(ms);
+  return promise;
+}
+
+/** A client whose requests go to `scriptedFetch(replies)` instead of the API. */
+export function scriptedExa(
+  replies: Reply[] | ((request: SentRequest) => Reply)
+): { exa: Exa; sent: SentRequest[] } {
+  const { fetch, sent } = scriptedFetch(replies);
+  return { exa: new Exa("test-key", "https://api.exa.ai", { fetch }), sent };
 }

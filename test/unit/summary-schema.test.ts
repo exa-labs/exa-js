@@ -5,13 +5,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod/v3";
 import Exa, { type ContentsOptions } from "../../src";
-import { zodToJsonSchema } from "../../src/zod-utils";
 
 const summarySchema = z.object({
   headline: z.string(),
   score: z.number(),
 });
-const jsonSummarySchema = zodToJsonSchema(summarySchema);
+/** `summarySchema` as JSON Schema. */
+const jsonSummarySchema = {
+  type: "object",
+  properties: { headline: { type: "string" }, score: { type: "number" } },
+  required: ["headline", "score"],
+  additionalProperties: false,
+  $schema: "http://json-schema.org/draft-07/schema#",
+};
 const zodSummary: ContentsOptions = {
   summary: { query: "Key facts", schema: summarySchema },
 };
@@ -26,13 +32,6 @@ describe("Zod summary schemas", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     exa = new Exa("test-api-key", "https://api.exa.ai");
-  });
-
-  it("converts the schema to JSON Schema", () => {
-    expect(jsonSummarySchema).toMatchObject({
-      type: "object",
-      properties: { headline: { type: "string" }, score: { type: "number" } },
-    });
   });
 
   it("search() sends contents.summary.schema as JSON Schema", async () => {

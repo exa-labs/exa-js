@@ -14,11 +14,11 @@
  *   answers a malformed one with `400 INVALID_REQUEST_BODY`. It is stricter
  *   than the hosted API in one way: unknown fields are rejected instead of
  *   ignored, so a misspelled or mis-cased option fails loudly.
- * - It honours the contents options a request asks for (text and its
- *   `maxCharacters`, highlights, summary, context, livecrawl statuses), and
- *   returns no contents that were not requested.
- * - Every query returns the same deterministic fixture documents. Results
- *   have the shape of real responses, not their relevance or freshness.
+ * - It returns a result's text, cut to `maxCharacters`, only when the
+ *   request asks for it. Other contents options are accepted and ignored.
+ * - Every query returns the same deterministic fixture documents, and
+ *   `/contents` returns one for each requested URL. Results have the shape
+ *   of real responses, not their relevance or freshness.
  */
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
@@ -275,7 +275,6 @@ const CATEGORY = oneOf(
   "financial report",
   "people"
 );
-type Category = Parsed<typeof CATEGORY>;
 
 const TEXT_OPTIONS = anyOf(
   isBoolean,
@@ -375,13 +374,14 @@ const FIND_SIMILAR_REQUEST = object(
   { url: isHttpUrl, excludeSourceDomain: isBoolean, ...FILTER_FIELDS },
   ["url"]
 );
-const CONTENTS_REQUEST = object({
-  urls: listOf(isNonEmptyString, { nonEmpty: true }),
-  ids: listOf(isNonEmptyString, { nonEmpty: true }),
-  flags: stringList,
-  ...CONTENTS_FIELDS,
-});
-
+const CONTENTS_REQUEST = object(
+  {
+    urls: listOf(isNonEmptyString, { nonEmpty: true }),
+    flags: stringList,
+    ...CONTENTS_FIELDS,
+  },
+  ["urls"]
+);
 /**
  * The API refuses `livecrawl` with `maxAgeHours` (livecrawl is deprecated in
  * its favour), with this tag and message.
@@ -470,136 +470,11 @@ function documentForUrl(url: string): FixtureDocument {
 // Response rendering
 // ---------------------------------------------------------------------------
 
-type HighlightsOptions = Parsed<typeof HIGHLIGHTS_OPTIONS>;
-type SummaryOptions = Parsed<typeof SUMMARY_OPTIONS>;
-
-/** Truncates `value` to `options.maxCharacters` when an object sets it. */
-function limit(
-  value: string,
-  options: boolean | { maxCharacters?: number }
-): string {
-  if (typeof options === "object" && options.maxCharacters !== undefined) {
-    return value.slice(0, options.maxCharacters);
-  }
-  return value;
-}
-
-function renderHighlights(
-  document: FixtureDocument,
-  options: HighlightsOptions
-): string[] {
-  const settings = typeof options === "object" ? options : {};
-  const count = settings.highlightsPerUrl ?? 1;
-  const width = settings.numSentences ?? 2;
-  const sentences = document.text.split("\n").slice(1);
-  return Array.from({ length: count }, (_, i) =>
-    limit(sentences.slice(i * width, (i + 1) * width).join(" "), settings)
-  );
-}
-
-function renderSummary(
-  document: FixtureDocument,
-  options: SummaryOptions
-): string {
-  const query = typeof options === "object" ? options.query : undefined;
-  let summary = `Summary of ${document.title}: a deterministic fixture page used by offline tests.`;
-  if (query) summary += ` It answers the question: ${query}`;
-  return summary;
-}
-
-/** A current role (open-ended, `to` is null) and a finished one. */
-function renderWorkHistory(index: number): JsonObject[] {
-  return [
-    {
-      title: "Software Engineer",
-      location: "Example City",
-      dates: { from: `2024-${String(index).padStart(2, "0")}-01`, to: null },
-      company: {
-        id: "https://example.com/company/current",
-        name: "Current Fixture Company",
-      },
-    },
-    {
-      title: "Software Engineer Intern",
-      location: null,
-      dates: { from: "2022-06-01", to: "2022-09-01" },
-      company: { id: null, name: "Previous Fixture Company" },
-    },
-  ];
-}
-
-/** Company or person entities, which the API returns only for those categories. */
-function renderEntities(
-  document: FixtureDocument,
-  index: number,
-  category: Category | undefined
-): JsonObject[] | undefined {
-  if (category === "company") {
-    return [
-      {
-        id: document.url,
-        type: "company",
-        version: 1,
-        properties: {
-          name: `Fixture Company ${index}`,
-          foundedYear: 2000 + index,
-          description: "A fixture company used by offline tests.",
-          workforce: { total: 10 * index },
-          headquarters: {
-            address: `${index} Example Street`,
-            city: "Example City",
-            postalCode: null,
-            country: "United States",
-          },
-          financials: {
-            revenueAnnual: null,
-            fundingTotal: 1_000_000 * index,
-            fundingLatestRound: {
-              name: "Seed",
-              date: "2024-01-01",
-              amount: 1_000_000,
-            },
-          },
-          webTraffic: { visitsMonthly: 1000 * index },
-        },
-      },
-    ];
-  }
-  if (category === "people") {
-    return [
-      {
-        id: document.url,
-        type: "person",
-        version: 1,
-        properties: {
-          name: `Fixture Person ${index}`,
-          location: "Example City",
-          workHistory: renderWorkHistory(index),
-        },
-      },
-    ];
-  }
-  return undefined;
-}
-
-/** One rendered result: the JSON body plus the fields `renderContext` reads. */
-type RenderedResult = {
-  body: JsonObject;
-  title: string;
-  url: string;
-  text?: string;
-};
-
-/** One result with exactly the contents `contents` asks for. */
+/** One result, with its text when `contents` asks for it. */
 function renderResult(
   document: FixtureDocument,
-  contents: ContentsOptions,
-  {
-    index,
-    score,
-    category,
-  }: { index: number; score?: number; category?: Category }
-): RenderedResult {
+  contents: ContentsOptions
+): JsonObject {
   const body: JsonObject = {
     id: document.url,
     url: document.url,
@@ -607,78 +482,31 @@ function renderResult(
     author: document.author,
     publishedDate: document.publishedDate,
   };
-  if (score !== undefined) body.score = score;
-  let text: string | undefined;
-  if (contents.text) {
-    text = limit(document.text, contents.text);
-    body.text = text;
+  const text = contents.text;
+  if (text) {
+    body.text =
+      typeof text === "object" && text.maxCharacters !== undefined
+        ? document.text.slice(0, text.maxCharacters)
+        : document.text;
   }
-  if (contents.highlights) {
-    const highlights = renderHighlights(document, contents.highlights);
-    body.highlights = highlights;
-  }
-  if (contents.summary) {
-    body.summary = renderSummary(document, contents.summary);
-  }
-  const entities = renderEntities(document, index, category);
-  if (entities) body.entities = entities;
-  return { body, title: document.title, url: document.url, text };
-}
-
-/** The deprecated combined context string built from the results. */
-function renderContext(
-  results: RenderedResult[],
-  options: boolean | { maxCharacters?: number }
-): string {
-  const blocks = results.map((result) => {
-    let block = `Title: ${result.title}\nURL: ${result.url}\n`;
-    if (result.text !== undefined) block += `${result.text}\n`;
-    return block;
-  });
-  return limit(blocks.join("\n"), options);
+  return body;
 }
 
 function requestId(): string {
   return randomBytes(16).toString("hex");
 }
 
-/**
- * The `score` the hosted API returns on the result at 0-based `rank`.
- * `searchType` is undefined for the deprecated `/findSimilar`, which still
- * returns a legacy similarity score. `/search` returns none.
- */
-function resultScore(searchType: string | undefined, rank: number): number | undefined {
-  if (searchType === undefined) return Math.round((0.99 - 0.01 * (rank + 1)) * 100) / 100;
-  return undefined;
-}
-
 /** The response body shared by `/search` and `/findSimilar`. */
 function searchResponse(
   documents: FixtureDocument[],
-  category: Category | undefined,
-  contents: ContentsOptions,
-  searchType: string | undefined
+  contents: ContentsOptions
 ): JsonObject {
-  const results = documents.map((document, i) =>
-    renderResult(document, contents, {
-      index: i + 1,
-      score: resultScore(searchType, i),
-      category,
-    })
-  );
-  const response: JsonObject = {
+  return {
     requestId: requestId(),
-    results: results.map((result) => result.body),
+    results: documents.map((document) => renderResult(document, contents)),
     searchTime: 1.0,
     costDollars: { total: 0.005 },
   };
-  if (searchType !== undefined) {
-    response.resolvedSearchType = searchType === "auto" ? "neural" : searchType;
-  }
-  if (contents.context) {
-    response.context = renderContext(results, contents.context);
-  }
-  return response;
 }
 
 // ---------------------------------------------------------------------------
@@ -689,12 +517,7 @@ function handleSearch(raw: unknown): JsonObject {
   const body = SEARCH_REQUEST(raw, "");
   const contents = body.contents ?? {};
   checkFreshnessOptions(contents);
-  return searchResponse(
-    DOCUMENTS.slice(0, body.numResults ?? 10),
-    body.category,
-    contents,
-    body.type ?? "auto"
-  );
+  return searchResponse(DOCUMENTS.slice(0, body.numResults ?? 10), contents);
 }
 
 function handleFindSimilar(raw: unknown): JsonObject {
@@ -707,56 +530,17 @@ function handleFindSimilar(raw: unknown): JsonObject {
       document.url !== body.url &&
       !(body.excludeSourceDomain && hostOf(document.url) === sourceHost)
   );
-  return searchResponse(
-    candidates.slice(0, body.numResults ?? 10),
-    body.category,
-    contents,
-    undefined
-  );
+  return searchResponse(candidates.slice(0, body.numResults ?? 10), contents);
 }
 
 function handleContents(raw: unknown): JsonObject {
-  const {
-    urls: requestedUrls,
-    ids,
-    flags: _flags,
-    ...options
-  } = CONTENTS_REQUEST(raw, "");
-  checkFreshnessOptions(options);
-  const urls = requestedUrls ?? ids;
-  if (!urls) {
-    throw invalidBody(
-      'Invalid input: expected array, received undefined at "urls"'
-    );
-  }
-  // Without any contents option the endpoint returns full text.
-  const contents: ContentsOptions =
-    options.text === undefined &&
-    options.highlights === undefined &&
-    options.summary === undefined
-      ? { ...options, text: true }
-      : options;
-  const crawled =
-    options.livecrawl === "always" ||
-    options.livecrawl === "preferred" ||
-    options.maxAgeHours === 0;
-  const results = urls.map((url, i) =>
-    renderResult(documentForUrl(url), contents, { index: i + 1 })
-  );
-  const response: JsonObject = {
+  const { urls, flags: _flags, ...contents } = CONTENTS_REQUEST(raw, "");
+  checkFreshnessOptions(contents);
+  return {
     requestId: requestId(),
-    results: results.map((result) => result.body),
-    statuses: urls.map((url) => ({
-      id: url,
-      status: "success",
-      source: crawled ? "crawled" : "cached",
-    })),
+    results: urls.map((url) => renderResult(documentForUrl(url), contents)),
     costDollars: { total: 0.001 * urls.length },
   };
-  if (contents.context) {
-    response.context = renderContext(results, contents.context);
-  }
-  return response;
 }
 
 const ROUTES: Record<string, (raw: unknown) => JsonObject> = {

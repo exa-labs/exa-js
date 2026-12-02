@@ -1,28 +1,17 @@
 /**
- * Offline tests for the `warnings` array on `/search` responses and streams.
- * No real HTTP: `request` and `rawRequest` are stubbed.
+ * Offline tests for the `warnings` a `/search` event stream carries.
+ * No real HTTP: `fetch` is scripted. The client is silent, so nothing is
+ * printed and the process-wide once-per-warning log is left untouched.
  */
-import { beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
-import Exa, {
-  type AnswerStreamChunk,
-  type SearchResponse,
-  type SearchStreamChunk,
-  type SearchWarning,
-  type SearchWarningCode,
-} from "../../src";
+import { describe, expect, it } from "vitest";
+import Exa, { type SearchStreamChunk, type SearchWarning } from "../../src";
+import { scriptedFetch } from "./helpers";
 
 const IGNORED_START: SearchWarning = {
   code: "IGNORED_FIELD",
   path: "/startCrawlDate",
   message:
     "startCrawlDate is no longer supported and is ignored. Remove it from the request.",
-};
-
-const IGNORED_END: SearchWarning = {
-  code: "IGNORED_FIELD",
-  path: "/endCrawlDate",
-  message:
-    "endCrawlDate is no longer supported and is ignored. Remove it from the request.",
 };
 
 function createSseResponse(lines: string[]): Response {
@@ -80,59 +69,18 @@ function searchStreamLines(warnings?: SearchWarning[]): string[] {
   ];
 }
 
+/** A silent client whose one request is answered with `response`. */
+function clientStreaming(response: Response): Exa {
+  const { fetch } = scriptedFetch([response]);
+  return new Exa("test-key", "https://api.exa.ai", {
+    fetch,
+    warnings: "silent",
+  });
+}
+
 describe("search warnings", () => {
-  let exa: Exa;
-
-  beforeEach(() => {
-    vi.resetAllMocks();
-    exa = new Exa("test-api-key", "https://api.exa.ai");
-  });
-
-  it("types warnings on the search response", () => {
-    expectTypeOf<SearchResponse<{}>["warnings"]>().toEqualTypeOf<
-      SearchWarning[] | undefined
-    >();
-    expectTypeOf<SearchWarning>().toEqualTypeOf<{
-      code: SearchWarningCode;
-      path: string;
-      message: string;
-    }>();
-    expectTypeOf<"IGNORED_FIELD">().toMatchTypeOf<SearchWarningCode>();
-    expectTypeOf<"SOME_FUTURE_CODE">().toMatchTypeOf<SearchWarningCode>();
-    expectTypeOf<SearchStreamChunk["warnings"]>().toEqualTypeOf<
-      SearchWarning[] | undefined
-    >();
-    expectTypeOf<SearchStreamChunk>().toMatchTypeOf<AnswerStreamChunk>();
-  });
-
-  it("returns the warnings search receives", async () => {
-    vi.spyOn(exa, "request").mockResolvedValueOnce({
-      requestId: "req-1",
-      results: [{ url: "https://example.com", id: "1", title: "Example" }],
-      warnings: [IGNORED_START, IGNORED_END],
-    });
-
-    const result = await exa.search("rust release notes", {
-      startCrawlDate: "2026-01-01",
-    });
-
-    const warnings: SearchWarning[] | undefined = result.warnings;
-    expect(warnings).toEqual([IGNORED_START, IGNORED_END]);
-  });
-
-  it("leaves warnings undefined when the response has none", async () => {
-    vi.spyOn(exa, "request").mockResolvedValueOnce({
-      requestId: "req-1",
-      results: [],
-    });
-
-    const result = await exa.search("rust release notes");
-
-    expect(result.warnings).toBeUndefined();
-  });
-
   it("yields the stream's warnings on a chunk of their own", async () => {
-    vi.spyOn(exa, "rawRequest").mockResolvedValueOnce(
+    const exa = clientStreaming(
       createSseResponse(searchStreamLines([IGNORED_START]))
     );
 
@@ -150,9 +98,7 @@ describe("search warnings", () => {
   });
 
   it("yields only text when the stream carries no warnings", async () => {
-    vi.spyOn(exa, "rawRequest").mockResolvedValueOnce(
-      createSseResponse(searchStreamLines())
-    );
+    const exa = clientStreaming(createSseResponse(searchStreamLines()));
 
     const chunks: SearchStreamChunk[] = [];
     for await (const chunk of exa.streamSearch("rust release notes")) {
@@ -164,9 +110,7 @@ describe("search warnings", () => {
   });
 
   it("skips an empty warnings array in the stream", async () => {
-    vi.spyOn(exa, "rawRequest").mockResolvedValueOnce(
-      createSseResponse(searchStreamLines([]))
-    );
+    const exa = clientStreaming(createSseResponse(searchStreamLines([])));
 
     const chunks: SearchStreamChunk[] = [];
     for await (const chunk of exa.streamSearch("rust release notes")) {

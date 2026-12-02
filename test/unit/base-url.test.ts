@@ -1,12 +1,13 @@
 /**
  * The base URL a client sends its requests to. Runs against local HTTP
- * servers, so each test sees which server every request reached, at which
- * path and with which `x-api-key`.
+ * servers or a scripted `fetch`, so each test sees the URL every request was
+ * sent to.
  */
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import Exa from "../../src";
+import Exa, { type ExaClientOptions } from "../../src";
+import { scriptedFetch } from "./helpers";
 
 const EU_BASE_URL = "https://api.eu.exa.ai";
 const servers: Server[] = [];
@@ -40,9 +41,24 @@ async function startServer(): Promise<{
   return { baseURL: `http://127.0.0.1:${port}`, received };
 }
 
-/** The base URL a client sends its requests to. */
-function baseURLOf(exa: Exa): string {
-  return (exa as unknown as { baseURL: string }).baseURL;
+/**
+ * The URL a search is sent to by a client built from `baseURL` and
+ * `options`, the second and third constructor arguments.
+ */
+async function searchURL(
+  baseURL?: string | ExaClientOptions,
+  options?: ExaClientOptions
+): Promise<string> {
+  const { fetch, sent } = scriptedFetch([{ results: [] }]);
+  const exa =
+    typeof baseURL === "object" && !(baseURL instanceof URL)
+      ? new Exa("test-key", { ...baseURL, fetch })
+      : new Exa("test-key", baseURL as string | undefined, {
+          ...options,
+          fetch,
+        });
+  await exa.search("query");
+  return sent[0].url.href;
 }
 
 afterEach(async () => {
@@ -56,35 +72,35 @@ afterEach(async () => {
 });
 
 describe("the client's base URL", () => {
-  it("defaults to the public API", () => {
+  it("defaults to the public API", async () => {
     vi.stubEnv("EXA_BASE_URL", undefined);
 
-    expect(baseURLOf(new Exa("test-key"))).toBe("https://api.exa.ai");
+    expect(await searchURL()).toBe("https://api.exa.ai/search");
   });
 
-  it("comes from EXA_BASE_URL when the constructor is given none", () => {
+  it("comes from EXA_BASE_URL when the constructor is given none", async () => {
     vi.stubEnv("EXA_BASE_URL", EU_BASE_URL);
 
-    expect(baseURLOf(new Exa("test-key"))).toBe(EU_BASE_URL);
+    expect(await searchURL()).toBe(`${EU_BASE_URL}/search`);
   });
 
-  it("ignores a blank EXA_BASE_URL", () => {
+  it("ignores a blank EXA_BASE_URL", async () => {
     vi.stubEnv("EXA_BASE_URL", "  ");
 
-    expect(baseURLOf(new Exa("test-key"))).toBe("https://api.exa.ai");
+    expect(await searchURL()).toBe("https://api.exa.ai/search");
   });
 
-  it("prefers the constructor's baseURL to EXA_BASE_URL", () => {
+  it("prefers the constructor's baseURL to EXA_BASE_URL", async () => {
     vi.stubEnv("EXA_BASE_URL", "https://api.exa.ai");
 
-    expect(baseURLOf(new Exa("test-key", EU_BASE_URL))).toBe(EU_BASE_URL);
+    expect(await searchURL(EU_BASE_URL)).toBe(`${EU_BASE_URL}/search`);
   });
 
-  it("drops trailing slashes", () => {
+  it("drops trailing slashes", async () => {
     vi.stubEnv("EXA_BASE_URL", `${EU_BASE_URL}//`);
 
-    expect(baseURLOf(new Exa("test-key"))).toBe(EU_BASE_URL);
-    expect(baseURLOf(new Exa("test-key", `${EU_BASE_URL}/`))).toBe(EU_BASE_URL);
+    expect(await searchURL()).toBe(`${EU_BASE_URL}/search`);
+    expect(await searchURL(`${EU_BASE_URL}/`)).toBe(`${EU_BASE_URL}/search`);
   });
 
   it("takes the base URL from an options object given as the second argument", async () => {
@@ -105,23 +121,25 @@ describe("the client's base URL", () => {
     expect(received).toEqual([["/search", "test-key"]]);
   });
 
-  it("applies an options object given as the second argument", () => {
+  it("applies an options object given as the second argument", async () => {
+    vi.stubEnv("EXA_BASE_URL", undefined);
+
     expect(() => new Exa("test-key", { timeout: 0 })).toThrow(RangeError);
-    expect(baseURLOf(new Exa("test-key", { timeout: 1_000 }))).toBe(
-      "https://api.exa.ai"
+    expect(await searchURL({ timeout: 1_000 })).toBe(
+      "https://api.exa.ai/search"
     );
   });
 
-  it("takes the base URL from options.baseURL after an undefined second argument", () => {
-    expect(
-      baseURLOf(new Exa("test-key", undefined, { baseURL: EU_BASE_URL }))
-    ).toBe(EU_BASE_URL);
+  it("takes the base URL from options.baseURL after an undefined second argument", async () => {
+    expect(await searchURL(undefined, { baseURL: EU_BASE_URL })).toBe(
+      `${EU_BASE_URL}/search`
+    );
   });
 
-  it("takes a URL object as the base URL", () => {
-    const exa = new Exa("test-key", new URL(EU_BASE_URL) as unknown as string);
-
-    expect(baseURLOf(exa)).toBe(EU_BASE_URL);
+  it("takes a URL object as the base URL", async () => {
+    expect(await searchURL(new URL(EU_BASE_URL) as unknown as string)).toBe(
+      `${EU_BASE_URL}/search`
+    );
   });
 
   it("refuses the base URL given both as the second argument and in the options", () => {
@@ -139,14 +157,6 @@ describe("the client's base URL", () => {
           { timeout: 1_000 }
         )
     ).toThrow("Pass the client options once");
-  });
-
-  it("sends requests below a base URL given with a trailing slash", async () => {
-    const { baseURL, received } = await startServer();
-
-    await new Exa("test-key", `${baseURL}/`).search("query");
-
-    expect(received).toEqual([["/search", "test-key"]]);
   });
 
   it("lets clients for two endpoints each use their own base URL and key", async () => {

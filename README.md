@@ -97,6 +97,39 @@ Deep search variants that also support `additionalQueries`:
 - `deep`
 - `deep-reasoning`
 
+`decisions` answers typed questions about what the search found. Put the questions under `questions`, keyed by name, and optional guidance for every question in `decisionPrompt`. It works with every search type, including `lite`, and can be combined with `outputSchema`. A `score` answer's `legend` and `probabilities` are keyed by each level's index from 0 as a string. A request with `decisions` is rejected with a 400 error under HIPAA compliance.
+
+```ts
+const result = await exa.search("Clay command-line interface", {
+  type: "lite",
+  decisions: {
+    decisionPrompt: "Prefer Clay's own documentation.",
+    questions: {
+      has_cli: {
+        type: "noul",
+        instructions: "Does Clay offer an official command-line interface?",
+      },
+      availability: {
+        type: "choice",
+        instructions: "How available is the Clay CLI?",
+        criteria: {
+          generally_available: "Documented as generally available.",
+          beta: "Documented as a beta or preview.",
+          unknown: "The sources do not say.",
+        },
+      },
+    },
+  },
+});
+
+const answer = result.decisions?.answers.has_cli;
+if (answer?.type === "noul") {
+  console.log(answer.noul);
+}
+```
+
+Any answer can have `type` `"refusal"`, which means Exa returned no answer for that question. Handle it as its own outcome, not as false, the first option or a zero score. When `result.warnings` includes one with code `DECISIONS_UNAVAILABLE` and path `/decisions`, the decision step failed and retrying the request may answer the question. Without that warning, Exa could not answer the question, usually because the results do not cover it, and retrying the request sometimes answers it. An answer whose `type` this SDK does not recognize has `type` `"unknown"` and keeps the API's answer in `raw`.
+
 ### Raw body fields
 
 Pass `requestOptions.body` as the third argument for per-call search body overrides. Every other method takes it too; see [Request options](#request-options).

@@ -207,7 +207,11 @@ export function mergeRequestOptions(
       merged.body = { ...merged.body, ...source.body };
     }
     if (source?.headers !== undefined) {
-      merged.headers = { ...merged.headers, ...source.headers };
+      // An extra header set to `undefined` leaves the header an earlier source set.
+      const defined = Object.entries(source.headers).filter(
+        ([, value]) => value !== undefined
+      );
+      merged.headers = { ...merged.headers, ...Object.fromEntries(defined) };
     }
     if (source?.query !== undefined) {
       merged.query = { ...merged.query, ...source.query };

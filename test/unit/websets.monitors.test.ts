@@ -1,84 +1,22 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import Exa from "../../src";
+import { describe, expect, it } from "vitest";
 import {
   CreateMonitorParameters,
-  ListMonitorRunsResponse,
-  ListMonitorsResponse,
-  Monitor,
-  MonitorObject,
-  MonitorRun,
-  MonitorRunObject,
-  MonitorRunStatus,
-  MonitorRunType,
-  MonitorStatus,
   UpdateMonitor,
   UpdateMonitorStatus,
   WebsetSearchBehavior,
 } from "../../src/websets/openapi";
-import { getProtectedClient } from "./helpers";
+import { scriptedExa } from "./helpers";
+
+const MONITOR = { id: "monitor_123456", object: "monitor", status: "enabled" };
+const RUN = { id: "run_123456", object: "monitor_run", status: "completed" };
 
 describe("Websets Monitors API", () => {
-  let exa: Exa;
-
-  // Helper to create a mock MonitorRun
-  const createMockMonitorRun = (): MonitorRun => ({
-    id: "run_123456",
-    object: MonitorRunObject.monitor_run,
-    status: MonitorRunStatus.completed,
-    monitorId: "monitor_123456",
-    type: MonitorRunType.search,
-    completedAt: "2023-01-08T09:30:00Z",
-    failedAt: null,
-    failedReason: null,
-    canceledAt: null,
-    createdAt: "2023-01-08T09:00:00Z",
-    updatedAt: "2023-01-08T09:30:00Z",
-  });
-
-  beforeEach(() => {
-    vi.resetAllMocks();
-    exa = new Exa("test-api-key", "https://api.exa.ai");
-  });
-
   describe("Monitor Operations", () => {
     it("should create a new Monitor", async () => {
-      const mockResponse: Monitor = {
-        id: "monitor_123456",
-        object: MonitorObject.monitor,
-        status: MonitorStatus.enabled,
-        websetId: "ws_123456",
-        cadence: {
-          cron: "0 9 * * 1",
-          timezone: "America/New_York",
-        },
-        behavior: {
-          type: "search",
-          config: {
-            query: "AI startups",
-            criteria: [{ description: "Must be an AI company" }],
-            entity: { type: "company" },
-            count: 10,
-            behavior: WebsetSearchBehavior.append,
-          },
-        },
-        lastRun: createMockMonitorRun(),
-        nextRunAt: "2023-01-08T09:00:00Z",
-        metadata: {},
-        createdAt: "2023-01-01T00:00:00Z",
-        updatedAt: "2023-01-01T00:00:00Z",
-      };
-
-      const monitorsClient = getProtectedClient(exa.websets.monitors);
-      const requestSpy = vi
-        .spyOn(monitorsClient, "request")
-        .mockResolvedValueOnce(mockResponse);
-
+      const { exa, sent } = scriptedExa([MONITOR]);
       const createParams: CreateMonitorParameters = {
         websetId: "ws_123456",
-        cadence: {
-          cron: "0 9 * * 1",
-          timezone: "America/New_York",
-        },
+        cadence: { cron: "0 9 * * 1", timezone: "America/New_York" },
         behavior: {
           type: "search",
           config: {
@@ -93,137 +31,39 @@ describe("Websets Monitors API", () => {
 
       const result = await exa.websets.monitors.create(createParams);
 
-      expect(requestSpy).toHaveBeenCalledWith(
-        "/v0/monitors",
-        "POST",
-        createParams
-      );
-      expect(result).toEqual(mockResponse);
+      expect(sent).toMatchObject([
+        { method: "POST", path: "/websets/v0/monitors", body: createParams },
+      ]);
+      expect(result).toEqual(MONITOR);
     });
 
     it("should get a Monitor by ID", async () => {
-      const mockResponse: Monitor = {
-        id: "monitor_123456",
-        object: MonitorObject.monitor,
-        status: MonitorStatus.enabled,
-        websetId: "ws_123456",
-        cadence: {
-          cron: "0 9 * * 1",
-          timezone: "America/New_York",
-        },
-        behavior: {
-          type: "search",
-          config: {
-            query: "AI startups",
-            criteria: [{ description: "Must be an AI company" }],
-            entity: { type: "company" },
-            count: 10,
-            behavior: WebsetSearchBehavior.append,
-          },
-        },
-        lastRun: createMockMonitorRun(),
-        nextRunAt: "2023-01-08T09:00:00Z",
-        metadata: {},
-        createdAt: "2023-01-01T00:00:00Z",
-        updatedAt: "2023-01-01T00:00:00Z",
-      };
-
-      const monitorsClient = getProtectedClient(exa.websets.monitors);
-      const requestSpy = vi
-        .spyOn(monitorsClient, "request")
-        .mockResolvedValueOnce(mockResponse);
+      const { exa, sent } = scriptedExa([MONITOR]);
 
       const result = await exa.websets.monitors.get("monitor_123456");
 
-      expect(requestSpy).toHaveBeenCalledWith(
-        "/v0/monitors/monitor_123456",
-        "GET"
-      );
-      expect(result).toEqual(mockResponse);
+      expect(sent).toMatchObject([
+        { method: "GET", path: "/websets/v0/monitors/monitor_123456" },
+      ]);
+      expect(result).toEqual(MONITOR);
     });
 
-    it("should list Monitors", async () => {
-      const mockMonitorData: Monitor = {
-        id: "monitor_123456",
-        object: MonitorObject.monitor,
-        status: MonitorStatus.enabled,
+    it("should list the Monitors of a Webset", async () => {
+      const response = { data: [MONITOR], hasMore: false, nextCursor: null };
+      const { exa, sent } = scriptedExa([response]);
+
+      const result = await exa.websets.monitors.list({
+        limit: 10,
         websetId: "ws_123456",
-        cadence: {
-          cron: "0 9 * * 1",
-          timezone: "America/New_York",
-        },
-        behavior: {
-          type: "search",
-          config: {
-            query: "AI startups",
-            criteria: [{ description: "Must be an AI company" }],
-            entity: { type: "company" },
-            count: 10,
-            behavior: WebsetSearchBehavior.append,
-          },
-        },
-        lastRun: createMockMonitorRun(),
-        nextRunAt: "2023-01-08T09:00:00Z",
-        metadata: {},
-        createdAt: "2023-01-01T00:00:00Z",
-        updatedAt: "2023-01-01T00:00:00Z",
-      };
+      });
 
-      const mockResponse: ListMonitorsResponse = {
-        data: [mockMonitorData],
-        hasMore: false,
-        nextCursor: null,
-      };
-
-      const monitorsClient = getProtectedClient(exa.websets.monitors);
-      const requestSpy = vi
-        .spyOn(monitorsClient, "request")
-        .mockResolvedValueOnce(mockResponse);
-
-      const listOptions = { limit: 10, websetId: "ws_123456" };
-      const result = await exa.websets.monitors.list(listOptions);
-
-      expect(requestSpy).toHaveBeenCalledWith(
-        "/v0/monitors",
-        "GET",
-        undefined,
-        listOptions
-      );
-      expect(result).toEqual(mockResponse);
+      expect(sent).toMatchObject([{ method: "GET", path: "/websets/v0/monitors" }]);
+      expect(sent[0].query).toEqual({ limit: "10", websetId: "ws_123456" });
+      expect(result).toEqual(response);
     });
 
     it("should update a Monitor", async () => {
-      const mockResponse: Monitor = {
-        id: "monitor_123456",
-        object: MonitorObject.monitor,
-        status: MonitorStatus.disabled,
-        websetId: "ws_123456",
-        cadence: {
-          cron: "0 9 * * 1",
-          timezone: "America/New_York",
-        },
-        behavior: {
-          type: "search",
-          config: {
-            query: "AI startups",
-            criteria: [{ description: "Must be an AI company" }],
-            entity: { type: "company" },
-            count: 10,
-            behavior: WebsetSearchBehavior.append,
-          },
-        },
-        lastRun: createMockMonitorRun(),
-        nextRunAt: null,
-        metadata: { updated: "true" },
-        createdAt: "2023-01-01T00:00:00Z",
-        updatedAt: "2023-01-01T01:00:00Z",
-      };
-
-      const monitorsClient = getProtectedClient(exa.websets.monitors);
-      const requestSpy = vi
-        .spyOn(monitorsClient, "request")
-        .mockResolvedValueOnce(mockResponse);
-
+      const { exa, sent } = scriptedExa([MONITOR]);
       const updateParams: UpdateMonitor = {
         status: UpdateMonitorStatus.disabled,
         metadata: { updated: "true" },
@@ -234,104 +74,59 @@ describe("Websets Monitors API", () => {
         updateParams
       );
 
-      expect(requestSpy).toHaveBeenCalledWith(
-        "/v0/monitors/monitor_123456",
-        "PATCH",
-        updateParams
-      );
-      expect(result).toEqual(mockResponse);
+      expect(sent).toMatchObject([
+        {
+          method: "PATCH",
+          path: "/websets/v0/monitors/monitor_123456",
+          body: updateParams,
+        },
+      ]);
+      expect(result).toEqual(MONITOR);
     });
 
     it("should delete a Monitor", async () => {
-      const mockResponse: Monitor = {
-        id: "monitor_123456",
-        object: MonitorObject.monitor,
-        status: MonitorStatus.disabled,
-        websetId: "ws_123456",
-        cadence: {
-          cron: "0 9 * * 1",
-          timezone: "America/New_York",
-        },
-        behavior: {
-          type: "search",
-          config: {
-            query: "AI startups",
-            criteria: [{ description: "Must be an AI company" }],
-            entity: { type: "company" },
-            count: 10,
-            behavior: WebsetSearchBehavior.append,
-          },
-        },
-        lastRun: createMockMonitorRun(),
-        nextRunAt: null,
-        metadata: {},
-        createdAt: "2023-01-01T00:00:00Z",
-        updatedAt: "2023-01-01T00:00:00Z",
-      };
-
-      const monitorsClient = getProtectedClient(exa.websets.monitors);
-      const requestSpy = vi
-        .spyOn(monitorsClient, "request")
-        .mockResolvedValueOnce(mockResponse);
+      const { exa, sent } = scriptedExa([MONITOR]);
 
       const result = await exa.websets.monitors.delete("monitor_123456");
 
-      expect(requestSpy).toHaveBeenCalledWith(
-        "/v0/monitors/monitor_123456",
-        "DELETE"
-      );
-      expect(result).toEqual(mockResponse);
+      expect(sent).toMatchObject([
+        { method: "DELETE", path: "/websets/v0/monitors/monitor_123456" },
+      ]);
+      expect(result).toEqual(MONITOR);
     });
   });
 
   describe("Monitor Runs Operations", () => {
     it("should list Monitor runs", async () => {
-      const mockRunData: MonitorRun = createMockMonitorRun();
+      const response = { data: [RUN], hasMore: false, nextCursor: null };
+      const { exa, sent } = scriptedExa([response]);
 
-      const mockResponse: ListMonitorRunsResponse = {
-        data: [mockRunData],
-        hasMore: false,
-        nextCursor: null,
-      };
+      const result = await exa.websets.monitors.runs.list("monitor_123456", {
+        limit: 5,
+      });
 
-      const runsClient = getProtectedClient(exa.websets.monitors.runs);
-      const requestSpy = vi
-        .spyOn(runsClient, "request")
-        .mockResolvedValueOnce(mockResponse);
-
-      const listOptions = { limit: 5 };
-      const result = await exa.websets.monitors.runs.list(
-        "monitor_123456",
-        listOptions
-      );
-
-      expect(requestSpy).toHaveBeenCalledWith(
-        "/v0/monitors/monitor_123456/runs",
-        "GET",
-        undefined,
-        { cursor: undefined, limit: 5 }
-      );
-      expect(result).toEqual(mockResponse);
+      expect(sent).toMatchObject([
+        { method: "GET", path: "/websets/v0/monitors/monitor_123456/runs" },
+      ]);
+      expect(sent[0].query).toEqual({ limit: "5" });
+      expect(result).toEqual(response);
     });
 
     it("should get a specific Monitor run", async () => {
-      const mockResponse: MonitorRun = createMockMonitorRun();
-
-      const runsClient = getProtectedClient(exa.websets.monitors.runs);
-      const requestSpy = vi
-        .spyOn(runsClient, "request")
-        .mockResolvedValueOnce(mockResponse);
+      const { exa, sent } = scriptedExa([RUN]);
 
       const result = await exa.websets.monitors.runs.get(
         "monitor_123456",
         "run_123456"
       );
 
-      expect(requestSpy).toHaveBeenCalledWith(
-        "/v0/monitors/monitor_123456/runs/run_123456",
-        "GET"
-      );
-      expect(result).toEqual(mockResponse);
+      expect(sent).toMatchObject([
+        {
+          method: "GET",
+          path: "/websets/v0/monitors/monitor_123456/runs/run_123456",
+        },
+      ]);
+      expect(result).toEqual(RUN);
     });
   });
 });
