@@ -56,3 +56,8 @@ jobs:
       - name: Check package types
         if: runner.os == 'Linux'
         run: pnpm build && pnpm dlx @arethetypeswrong/cli@0.18.5 --pack .
+
+      # A Node program without the DOM lib must type-check against the build.
+      - name: Check package types without DOM
+        if: runner.os == 'Linux'
+        run: pnpm typecheck:package

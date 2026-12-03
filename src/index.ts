@@ -283,7 +283,7 @@ export type ExaClientOptions = {
    * with. Defaults to the global `fetch`, or to a bundled implementation
    * where the runtime has none.
    */
-  fetch?: typeof fetch | undefined;
+  fetch?: typeof globalThis.fetch | undefined;
 };
 
 /**
@@ -1643,7 +1643,7 @@ export class Exa {
    * `options.fetch`, or the default `fetch`, which sends every request.
    * @internal
    */
-  readonly fetcher: typeof fetch;
+  readonly fetcher: typeof globalThis.fetch;
   /** Client-wide transport defaults; a per-call option overrides each field. */
 
   /**
