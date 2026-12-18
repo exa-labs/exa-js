@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.31.0](https://github.com/exa-labs/exa-js/compare/v2.30.0...v2.31.0) (2026-12-18)
+
+
+### Features
+
+* add `getContents` tool guidance for unreadable URLs ([214d410](https://github.com/exa-labs/exa-js/commit/214d4109f82cf288ef7f240efb449cde233e8c83))
+* add Agent browser access with the `browse` option and browse costs ([214d410](https://github.com/exa-labs/exa-js/commit/214d4109f82cf288ef7f240efb449cde233e8c83))
+* add URL monitors and typed URL monitor run results ([214d410](https://github.com/exa-labs/exa-js/commit/214d4109f82cf288ef7f240efb449cde233e8c83))
+
+
+### Bug Fixes
+
+* fix Zod summary schemas to encode nullable and primitive unions as `anyOf` ([214d410](https://github.com/exa-labs/exa-js/commit/214d4109f82cf288ef7f240efb449cde233e8c83))
+
 ## [2.30.0](https://github.com/exa-labs/exa-js/compare/v2.29.0...v2.30.0) (2026-12-02)
 
 
