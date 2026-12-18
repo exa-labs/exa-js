@@ -135,6 +135,8 @@ export interface AgentCostDollars {
   phoneNumbers?: number;
   /** Per-provider cost in dollars for Exa Connect data sources used during the run. */
   dataSources?: Record<string, number>;
+  /** USD billed for the Agent's browser use, included in `total`. Present only for runs that browsed. */
+  browse?: number;
   [key: string]: unknown;
 }
 
@@ -227,6 +229,11 @@ export interface CreateAgentRunParams {
    * omits it inherits the identifier of the run it continues.
    */
   userIdentifier?: string;
+  /**
+   * `true` lets the Agent use a cloud browser during the run. Off by default.
+   * Only `auto` and `ultra` effort browse.
+   */
+  browse?: boolean;
 }
 
 export type CreateAgentRunParamsTyped<T> = Omit<

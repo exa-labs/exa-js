@@ -60,6 +60,36 @@ describe("Zod summary schemas", () => {
     });
   });
 
+  it("uses anyOf for nullable fields and primitive unions in summaries", async () => {
+    const requestSpy = vi
+      .spyOn(exa, "request")
+      .mockResolvedValueOnce(emptyResponse);
+    const schema = z.object({
+      owner: z.string().nullable().describe("Current owner"),
+      scores: z.array(z.union([z.number(), z.string()])),
+      labels: z
+        .object({ type: z.array(z.string()) })
+        .default({ type: ["a", "b"] }),
+    });
+
+    await exa.getContents("https://example.com", { summary: { schema } });
+
+    expect(requestSpy.mock.calls[0][2]).toHaveProperty(
+      "summary.schema.properties",
+      {
+        owner: {
+          description: "Current owner",
+          anyOf: [{ type: "string" }, { type: "null" }],
+        },
+        scores: {
+          type: "array",
+          items: { anyOf: [{ type: "number" }, { type: "string" }] },
+        },
+        labels: expect.objectContaining({ default: { type: ["a", "b"] } }),
+      }
+    );
+  });
+
   it("findSimilar() sends contents.summary.schema as JSON Schema", async () => {
     const requestSpy = vi
       .spyOn(exa, "request")

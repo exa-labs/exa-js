@@ -785,6 +785,115 @@ describe("LLM tools", () => {
     expect(await tool.run({ urls: "https://example.com" })).toMatch(/^Error:/);
   });
 
+  it("tells the model which URLs could not be read and what each failure means", async () => {
+    vi.spyOn(exa, "request").mockResolvedValue({
+      requestId: "request-1",
+      results: [
+        {
+          id: "https://ok.example",
+          title: "Ok",
+          url: "https://ok.example",
+          text: "Page text",
+        },
+      ],
+      statuses: [
+        { id: "https://ok.example", status: "success", source: "cached" },
+        {
+          id: "https://gone.example",
+          status: "error",
+          error: { tag: "CRAWL_NOT_FOUND", httpStatusCode: 404 },
+        },
+        {
+          id: "https://blocked.example",
+          status: "error",
+          error: { tag: "SOURCE_NOT_AVAILABLE", httpStatusCode: 403 },
+        },
+        {
+          id: "https://other.example",
+          status: "error",
+          error: { tag: "CRAWL_UNKNOWN_ERROR", httpStatusCode: 500 },
+        },
+      ],
+    });
+    const tool = exa.tools.getContents();
+
+    const output = await tool.run({
+      urls: [
+        "https://ok.example",
+        "https://gone.example",
+        "https://blocked.example",
+        "https://other.example",
+      ],
+    });
+
+    expect(output).toContain("Text: Page text");
+    expect(output.split("\n").slice(-3)).toEqual([
+      "Error fetching https://gone.example: CRAWL_NOT_FOUND. Exa could not retrieve the page at this URL. Do not retry it; search for another URL or source.",
+      "Error fetching https://blocked.example: SOURCE_NOT_AVAILABLE. Exa could not fetch this page: the site blocked or restricted access, or the fetch was stopped. Retrying will not help; use another source.",
+      "Error fetching https://other.example: CRAWL_UNKNOWN_ERROR",
+    ]);
+  });
+
+  it("reports only the failures when no URL could be read", async () => {
+    vi.spyOn(exa, "request").mockResolvedValue({
+      requestId: "request-1",
+      results: [],
+      statuses: [
+        {
+          id: "https://slow.example",
+          status: "error",
+          error: { tag: "CRAWL_LIVECRAWL_TIMEOUT", httpStatusCode: 504 },
+        },
+      ],
+    });
+    const tool = exa.tools.getContents();
+
+    expect(await tool.run({ urls: ["https://slow.example"] })).toBe(
+      "Error fetching https://slow.example: CRAWL_LIVECRAWL_TIMEOUT. Fetching the page timed out. One retry may work; otherwise use another source."
+    );
+  });
+
+  it("names the HTTP status of a failure that carries no tag", async () => {
+    vi.spyOn(exa, "request").mockResolvedValue({
+      requestId: "request-1",
+      results: [],
+      statuses: [
+        { id: "https://gone.example", status: "error", error: { httpStatusCode: 404 } },
+        { id: "https://odd.example", status: "error" },
+      ],
+    });
+    const tool = exa.tools.getContents();
+
+    const output = await tool.run({ urls: ["https://gone.example", "https://odd.example"] });
+
+    expect(output.split("\n")).toEqual([
+      "Error fetching https://gone.example: HTTP 404. Exa could not retrieve the page at this URL. Do not retry it; search for another URL or source.",
+      "Error fetching https://odd.example: UNKNOWN_ERROR",
+    ]);
+  });
+
+  it.each([
+    ["CRAWL_HTTP_410", "Exa could not retrieve the page at this URL."],
+    ["CRAWL_HTTP_429", "The site is limiting requests. Retrying now will not help"],
+    ["CRAWL_HTTP_401", "This page needs a login."],
+    ["CRAWL_EMPTY_CONTENT", "Exa could not get readable text from this page"],
+    ["CRAWL_REDIRECT_LOOP", "Retrying will not help; use another URL or source."],
+    ["CRAWL_NETWORK_ERROR", "One retry may work"],
+    ["CRAWL_HTTP_502", "One retry may work"],
+  ])("tells the model what %s means for its next step", async (tag, meaning) => {
+    vi.spyOn(exa, "request").mockResolvedValue({
+      requestId: "request-1",
+      results: [],
+      statuses: [{ id: "https://failed.example", status: "error", error: { tag } }],
+    });
+    const tool = exa.tools.getContents();
+
+    const output = await tool.run({ urls: ["https://failed.example"] });
+
+    expect(output.startsWith(`Error fetching https://failed.example: ${tag}. `)).toBe(true);
+    expect(output).toContain(meaning);
+  });
+
   it("serializes contents tools for every provider and handler", async () => {
     vi.spyOn(exa, "request").mockResolvedValue({
       requestId: "request-1",

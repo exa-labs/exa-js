@@ -8,7 +8,7 @@ import {
   AgentRunCancelledError,
   AgentRunFailedError,
 } from "../../src/agent";
-import { AgentRun } from "../../src/agent/types";
+import type { AgentRun } from "../../src/agent/types";
 import { afterFakeTime, scriptedExa } from "./helpers";
 
 function createSseResponse(chunks: string[]): Response {
@@ -570,5 +570,55 @@ describe("Agent API", () => {
     expect(sent[0].headers.get("x-api-key")).toBe("test-key");
     expect(sent[0].headers.get("content-type")).toBe("application/json");
     expect(sent[0].headers.get("accept")).toBe("text/event-stream");
+  });
+
+  it("sends browse in the create body without an Exa-Beta header and reads costDollars.browse", async () => {
+    const browsedRun: AgentRun = {
+      ...createMockRun(),
+      costDollars: {
+        total: 0.0556,
+        agentCompute: 0.0469,
+        browse: 0.0087,
+      },
+    };
+    const { exa, sent } = scriptedExa([createMockRun(), running(), browsedRun]);
+
+    const unbrowsed = await exa.agent.runs.create({
+      query: "Inspect pricing page without browser.",
+      effort: "auto",
+      browse: false,
+    });
+    const browsed = await exa.agent.runs.createAndWait({
+      query: "Inspect pricing page.",
+      effort: "ultra",
+      browse: true,
+    });
+
+    expect(
+      sent.map(({ method, path, body }) => ({ method, path, body }))
+    ).toEqual([
+      {
+        method: "POST",
+        path: "/agent/runs",
+        body: {
+          query: "Inspect pricing page without browser.",
+          effort: "auto",
+          browse: false,
+        },
+      },
+      {
+        method: "POST",
+        path: "/agent/runs",
+        body: { query: "Inspect pricing page.", effort: "ultra", browse: true },
+      },
+      { method: "GET", path: "/agent/runs/agent_run_123", body: undefined },
+    ]);
+    expect(sent.map((request) => request.headers.get("exa-beta"))).toEqual([
+      null,
+      null,
+      null,
+    ]);
+    expect(unbrowsed.costDollars?.browse).toBeUndefined();
+    expect(browsed.costDollars?.browse).toBe(0.0087);
   });
 });
