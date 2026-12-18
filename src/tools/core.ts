@@ -3,6 +3,7 @@ import type {
   ContentsOptions,
   RegularSearchOptions,
   SearchResponse,
+  Status,
 } from "../index";
 
 // Search responses can carry `notices`: notes about how the results were
@@ -145,10 +146,98 @@ function formatSearchResponse(
   return notes.length === 0 ? text : `${notes.join("\n")}\n\n${text}`;
 }
 
+const NOT_FOUND =
+  "Exa could not retrieve the page at this URL. Do not retry it; search for another URL or source.";
+const TIMED_OUT =
+  "Fetching the page timed out. One retry may work; otherwise use another source.";
+const BLOCKED =
+  "Exa could not fetch this page: the site blocked or restricted access, or the fetch was stopped. Retrying will not help; use another source.";
+const LOGIN =
+  "This page needs a login. Retrying will not help; use another source.";
+const RATE_LIMITED =
+  "The site is limiting requests. Retrying now will not help; try again later or use another source.";
+const UNREADABLE =
+  "Exa could not get readable text from this page, as happens with search pages, app pages and videos. Use a different URL for this content.";
+const BROKEN_SITE =
+  "The site's redirects or security certificate are broken. Retrying will not help; use another URL or source.";
+const UNREACHABLE =
+  "The site could not be reached or returned a server error. One retry may work; otherwise use another source.";
+
+/**
+ * What a failed page read means for the model's next step, by error tag.
+ * Without it a model reads a missing page, a blocked one and a slow one the
+ * same way, and retries or gives up at random.
+ */
+function contentsErrorMeaning(tag: string): string | undefined {
+  const code = /^CRAWL_HTTP_(\d{3})$/.exec(tag)?.[1];
+  if (code !== undefined) {
+    const status = Number(code);
+    if (status === 404 || status === 410) return NOT_FOUND;
+    if (status === 408) return TIMED_OUT;
+    if (status === 401) return LOGIN;
+    if (status === 403) return BLOCKED;
+    if (status === 429) return RATE_LIMITED;
+    if (status >= 500) return UNREACHABLE;
+    return undefined;
+  }
+  switch (tag) {
+    case "CRAWL_NOT_FOUND":
+    case "ENTITY_NOT_FOUND":
+      return NOT_FOUND;
+    case "CRAWL_TIMEOUT":
+    case "CRAWL_LIVECRAWL_TIMEOUT":
+      return TIMED_OUT;
+    case "SOURCE_NOT_AVAILABLE":
+    case "CRAWL_MODERATED_SEXUAL":
+    case "CRAWL_MODERATED_GAMBLING":
+      return BLOCKED;
+    case "CRAWL_EMPTY_CONTENT":
+    case "CRAWL_UNEXPECTED_CONTENT_TYPE":
+    case "CRAWL_HTML_TOO_LARGE":
+    case "CRAWL_RESPONSE_CONVERSION_ERROR":
+      return UNREADABLE;
+    case "CRAWL_SSL_ERROR":
+    case "CRAWL_REDIRECT_LOOP":
+      return BROKEN_SITE;
+    case "CRAWL_NETWORK_ERROR":
+      return UNREACHABLE;
+    default:
+      return undefined;
+  }
+}
+
+/** One `Error fetching <url>: <tag>` line per URL the contents call could not read. */
+function formatContentsErrors(
+  response: SearchResponse<ContentsOptions>
+): string[] {
+  return (response.statuses ?? [])
+    .filter((status: Status) => status?.status === "error")
+    .map((status: Status) => {
+      // Without a tag, show the HTTP status and read its meaning from it.
+      const code = status.error?.httpStatusCode;
+      const tag =
+        status.error?.tag ??
+        (typeof code === "number" ? `HTTP ${code}` : "UNKNOWN_ERROR");
+      const meaning = status.error?.tag
+        ? contentsErrorMeaning(status.error.tag)
+        : typeof code === "number"
+          ? contentsErrorMeaning(`CRAWL_HTTP_${code}`)
+          : undefined;
+      return meaning
+        ? `Error fetching ${status.id}: ${tag}. ${meaning}`
+        : `Error fetching ${status.id}: ${tag}`;
+    });
+}
+
 function formatContentsResponse(
   response: SearchResponse<ContentsOptions>
 ): string {
-  return formatResults(response, "No contents found.");
+  const errors = formatContentsErrors(response);
+  if (errors.length === 0) {
+    return formatResults(response, "No contents found.");
+  }
+  const text = formatResults(response, "");
+  return text ? `${text}\n\n${errors.join("\n")}` : errors.join("\n");
 }
 
 function registerTool<T extends ExaToolSpec>(

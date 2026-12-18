@@ -107,18 +107,22 @@ export const DYNAMIC_HIGHLIGHTS_BETA = "dynamic-highlights-2026-08-28";
 /**
  * Options for retrieving page contents
  * @typedef {Object} ContentsOptions
- * @property {TextContentsOptions | boolean} [text] - Options for retrieving text contents.
- * @property {HighlightsContentsOptions | boolean} [highlights] - Recommended: `true`. Exa dynamically chooses the number of characters based on each document's relevance to your query.
- * @property {SummaryContentsOptions | boolean} [summary] - Options for retrieving summary.
+ * @property {TextContentsOptions | true} [text] - Options for retrieving text contents.
+ * @property {HighlightsContentsOptions | true} [highlights] - Recommended: `true`. Exa dynamically chooses the number of characters based on each document's relevance to your query.
+ * @property {SummaryContentsOptions | true} [summary] - Options for retrieving summary.
  * @property {ContextOptions | boolean} [context] - Deprecated. Use `text` or `highlights`.
- * @property {number} [maxAgeHours] - Maximum age of cached content in hours. If content is older, it will be fetched fresh. A failed fetch may return the latest cached copy instead. Special values: 0 = return live content, fetched within the last 60 seconds, -1 = never fetch fresh (use cached content only). Example: 168 = fetch fresh for pages older than 7 days.
+ * @property {number} [maxAgeHours] - Maximum age of cached content in hours. If content is older, it will be fetched fresh. With a positive value, if that fetch fails, Exa can return an older cached copy. When omitted, getContents uses a cached copy of any age and fetches live only when there is none, and search uses cached content only. Special values: 0 = return live content, fetched within the last 60 seconds, except on domains Exa reads from its cache only; check each status's `source`. -1 = never fetch fresh (use cached content only). Example: 168 = fetch fresh for pages older than 7 days.
  * @property {string} [snapshotAsOf] - ISO 8601 datetime. Return the newest stored version at or before this instant instead of live content.
  * @property {boolean} [filterEmptyResults] - If true, filters out results with no contents. Default is true.
- * @property {number} [subpages] - The number of subpages to return for each result, where each subpage is derived from an internal link for the result. Deprecated on `search()`; use `getContents()` to crawl subpages.
+ * @property {number} [subpages] - Linked pages to crawl per URL. For `getContents()`, `urls.length * subpages` must not exceed 100. Deprecated on `search()`.
  * @property {string | string[]} [subpageTarget] - Text used to match/rank subpages in the returned subpage list. You could use "about" to get *about* page for websites. Note that this is a fuzzy matcher. Deprecated on `search()`; use `getContents()` to crawl subpages.
- * @property {ExtrasOptions} [extras] - Miscelleneous data derived from results
+ * @property {ExtrasOptions} [extras] - Links and image URLs from each page.
  */
 export type ContentsOptions = {
+  /**
+   * Omit `text` rather than setting it to `false`. `getContents()` returns
+   * page text by default unless you request highlights or a summary.
+   */
   text?: TextContentsOptions | true;
   /**
    * Recommended default: `true`. Exa dynamically chooses the number of
@@ -143,8 +147,16 @@ export type ContentsOptions = {
   maxAgeHours?: number;
   snapshotAsOf?: string;
   filterEmptyResults?: boolean;
+  /**
+   * Linked pages to crawl per URL. Keep `urls.length * subpages` at or below
+   * 100 per request. For example, with `subpages: 8`, send at most 12 URLs per batch.
+   */
   subpages?: number;
   subpageTarget?: string | string[];
+  /**
+   * For up to `n` outbound links per page, pass `{ extras: { links: n } }`
+   * to `getContents()` and read `result.extras.links`.
+   */
   extras?: ExtrasOptions;
 };
 
@@ -419,7 +431,7 @@ function bodyWarnings(endpoint: string, body: unknown): ApiWarning[] {
  * @property {string} [endCrawlDate] - Deprecated and will be removed in a future release. End date for results based on crawl date.
  * @property {string} [startPublishedDate] - Start date for results based on published date.
  * @property {string} [endPublishedDate] - End date for results based on published date.
- * @property {string} [category] - A data category to focus on, with higher comprehensivity and data cleanliness.
+ * @property {string} [category] - Legacy. Describe the kind of page you want in the query instead, such as "10-K filings" or "peer-reviewed papers".
  * @property {string[]} [includeText] - Deprecated text filter for including results. Matching can be approximate. Put the phrase in quotes in the query and check returned text for exact mentions.
  * @property {string[]} [excludeText] - Deprecated text filter for excluding results. Matching can be approximate. To exclude exact mentions, check returned text and discard matching results.
  * @property {string[]} [flags] - Experimental flags
@@ -439,6 +451,7 @@ export type BaseSearchOptions = TransportRequestOptions & {
   endCrawlDate?: string;
   startPublishedDate?: string;
   endPublishedDate?: string;
+  /** @deprecated Legacy. Describe the kind of page you want in the query instead. */
   category?:
     | "company"
     | "publication"
@@ -895,14 +908,17 @@ export type SectionTag =
 
 /**
  * Options for retrieving text from page.
+ * `verbosity` and the section filters apply to pages with section structure, whether cached or fetched live.
+ *
  * @typedef {Object} TextContentsOptions
  * @property {number} [maxCharacters] - The maximum number of characters to return.
  * @property {boolean} [includeHtmlTags] - If true, includes HTML tags in the returned text. Default: false
- * @property {VerbosityOptions} [verbosity] - Controls verbosity level of returned content. Default: "compact". Requires maxAgeHours: 0.
- * @property {SectionTag[]} [includeSections] - Only include content from these semantic sections. Requires maxAgeHours: 0.
- * @property {SectionTag[]} [excludeSections] - Exclude content from these semantic sections. Requires maxAgeHours: 0.
+ * @property {VerbosityOptions} [verbosity] - Controls verbosity level of returned content. Default: "compact".
+ * @property {SectionTag[]} [includeSections] - Only include content from these semantic sections.
+ * @property {SectionTag[]} [excludeSections] - Exclude content from these semantic sections.
  */
 export type TextContentsOptions = {
+  /** Maximum characters per page. The minimum is 1. */
   maxCharacters?: number;
   includeHtmlTags?: boolean;
   verbosity?: VerbosityOptions;
@@ -1069,8 +1085,7 @@ export type CostDollars = {
 };
 
 /**
- * Entity types for company/people search results.
- * Only returned when using category=company or category=people searches.
+ * Entity types for company and person search results.
  */
 
 /** Company workforce information. */
@@ -1615,6 +1630,27 @@ export type SummaryContentsOptionsTyped<T> = Omit<
   schema: T;
 };
 
+// Zod can compact unions to type lists at the end of conversion. The summary
+// API needs a single name per type. Visit schema nodes, never data such as defaults.
+function expandSummaryTypes(schema: unknown): void {
+  if (schema === null || typeof schema !== "object") return;
+  if (Array.isArray(schema)) return schema.forEach(expandSummaryTypes);
+  const node = schema as JSONSchema;
+  if (Array.isArray(node.type)) {
+    node.anyOf = node.type.map((type) => ({ type }));
+    delete node.type;
+  }
+  for (const map of [node.properties, node.definitions]) {
+    if (map && typeof map === "object") {
+      Object.values(map).forEach(expandSummaryTypes);
+    }
+  }
+  expandSummaryTypes(node.additionalProperties);
+  for (const key of ["items", "anyOf", "oneOf", "allOf", "not"]) {
+    expandSummaryTypes(node[key]);
+  }
+}
+
 /**
  * Returns contents options with a Zod `summary.schema` converted to JSON Schema,
  * the form the API accepts. Any other value is returned unchanged.
@@ -1625,9 +1661,11 @@ function withJsonSummarySchema<T>(contents: T): T {
   if (typeof summary !== "object" || summary === null) return contents;
   const schema: unknown = (summary as { schema?: unknown }).schema;
   if (!isZodSchema(schema)) return contents;
+  const converted = zodToJsonSchema(schema);
+  expandSummaryTypes(converted);
   return {
     ...contents,
-    summary: { ...summary, schema: zodToJsonSchema(schema) },
+    summary: { ...summary, schema: converted },
   };
 }
 
@@ -1651,9 +1689,7 @@ export class Exa {
    */
   websets: WebsetsClient;
 
-  /**
-   * Research API client
-   */
+  /** @deprecated The Research API is retired. Use `exa.agent.runs.create()` instead. */
   research: ResearchClient;
 
   /**
@@ -2514,7 +2550,7 @@ export class Exa {
 
   /**
    * Retrieves contents of documents based on URLs.
-   * @param {string | string[] | SearchResult[]} urls - A URL or array of URLs, or an array of SearchResult objects.
+   * @param {string | string[] | SearchResult[]} urls - A URL or array of URLs, or an array of SearchResult objects (1-100 non-empty URLs per request, up to 2,048 characters each; split larger lists across requests).
    * @param {ContentsOptions & BetaOptions & UserIdentifierOptions & TransportRequestOptions} [options] - Additional options for retrieving document contents.
    * @param {RequestOptions} [requestOptions] - Per-call request options (`signal`, `timeout`, `body`, `headers`, `query`).
    * @returns {Promise<SearchResponse<T>>} A list of document contents for the requested URLs.

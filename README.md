@@ -39,7 +39,6 @@ Find webpages using natural language queries.
 const result = await exa.search("interesting articles about space", {
   numResults: 10,
   includeDomains: ["nasa.gov", "space.com"],
-  startPublishedDate: "2024-01-01",
   contents: {
     highlights: true,
   },
@@ -136,6 +135,18 @@ Pass `requestOptions.body` as the third argument for per-call search body overri
 
 ```typescript
 const result = await exa.search("AI research", undefined, { body: { futureField: true } });
+```
+
+### Response fields the SDK does not type
+
+The SDK returns the API's JSON response without removing fields. Read a field these types do not declare by widening the type.
+
+```typescript
+const response = await exa.search("AI research");
+const result = response.results[0] as (typeof response.results)[number] & {
+  futureField?: string;
+};
+console.log(result.futureField);
 ```
 
 ## Contents
