@@ -1,0 +1,15 @@
+{
+  // Type-checks a consumer of the built package (run `npm run build` first)
+  // with the lib a Node project uses: ESNext and @types/node, no DOM.
+  "compilerOptions": {
+    "target": "es2022",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "lib": ["ESNext"],
+    "types": ["node"],
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "files": ["consumer.ts"]
+}

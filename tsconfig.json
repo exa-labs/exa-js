@@ -13,5 +13,7 @@
     "outDir": "dist",
     "resolveJsonModule": true,
     "types": ["node", "vitest/globals"]
-  }
+  },
+  // test/package-types checks the built package with its own tsconfig.
+  "exclude": ["node_modules", "dist", "test/package-types"]
 }
