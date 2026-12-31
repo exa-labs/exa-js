@@ -356,6 +356,100 @@ describe("Agent API", () => {
     ]);
   });
 
+  it.each(["\n", "\r\n", "\r"])(
+    "parses Agent events split byte by byte with %j line endings",
+    async (eol) => {
+      const text = [
+        ": heartbeat",
+        "id: 1",
+        "event: agent_run.created",
+        'data: {"id":"agent_run_1"}',
+        "",
+        "id: 2",
+        "event: agent_run.completed",
+        'data: {"output":',
+        'data: "東京: 🌏"}',
+        "",
+        "",
+      ].join(eol);
+      const { exa } = scriptedExa([
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              for (const byte of new TextEncoder().encode(text)) {
+                controller.enqueue(Uint8Array.of(byte));
+              }
+              controller.close();
+            },
+          })
+        ),
+      ]);
+      const events = await exa.agent.runs.create({
+        query: "test",
+        stream: true,
+      });
+      const collected = [];
+      for await (const event of events) collected.push(event);
+      expect(collected).toEqual([
+        { id: "1", event: "agent_run.created", data: { id: "agent_run_1" } },
+        { id: "2", event: "agent_run.completed", data: { output: "東京: 🌏" } },
+      ]);
+    }
+  );
+
+  it("keeps split CRLF together and accepts an unterminated final event", async () => {
+    const { exa } = scriptedExa([
+      createSseResponse([
+        "event: agent_run.created\r",
+        '\ndata: {"id":"agent_run_1"}\r',
+        "\n\r",
+        "\nevent: agent_run.completed\n",
+        'data: {"status":"completed"}',
+      ]),
+    ]);
+    const events = await exa.beta.agent.runs.create({
+      betas: [AGENT_BETA_HEADER],
+      query: "test",
+      stream: true,
+    });
+    const collected = [];
+    for await (const event of events) collected.push(event);
+    expect(collected).toEqual([
+      { event: "agent_run.created", data: { id: "agent_run_1" } },
+      { event: "agent_run.completed", data: { status: "completed" } },
+    ]);
+  });
+
+  it("delivers a complete CRLF event without reading again or waiting for EOF", async () => {
+    const cancel = vi.fn();
+    const { exa } = scriptedExa([
+      new Response(
+        new ReadableStream(
+          {
+            start(controller) {
+              controller.enqueue(
+                new TextEncoder().encode(
+                  'event: agent_run.created\r\ndata: {"id":"agent_run_1"}\r\n\r\n'
+                )
+              );
+            },
+            pull() {
+              throw new Error("Unexpected read after the event");
+            },
+            cancel,
+          },
+          { highWaterMark: 0 }
+        )
+      ),
+    ]);
+    const events = await exa.agent.runs.create({ query: "test", stream: true });
+    for await (const event of events) {
+      expect(event.data).toEqual({ id: "agent_run_1" });
+      break;
+    }
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
   it("cancels streaming Agent responses when callers stop early", async () => {
     const cancelSpy = vi.fn();
     const { exa } = scriptedExa([
