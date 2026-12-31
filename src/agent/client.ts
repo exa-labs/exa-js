@@ -121,14 +121,16 @@ async function* streamAgentEvents(
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
-  let buffer = "";
+  const lines: string[] = [];
+  let partialLine = "";
+  let previousEndedWithCR = false;
   let doneReading = false;
 
-  const processPart = (part: string): AgentEvent | null => {
+  const processPart = (part: string[]): AgentEvent | null => {
     const event: Partial<AgentEvent> = {};
     const dataLines: string[] = [];
 
-    for (const line of part.split("\n")) {
+    for (const line of part) {
       if (!line || !line.includes(":")) continue;
       const [field, ...rest] = line.split(":");
       const value = rest.join(":").replace(/^ /, "");
@@ -156,19 +158,32 @@ async function* streamAgentEvents(
         doneReading = true;
         break;
       }
-      buffer += decoder.decode(value, { stream: true });
+      let chunk = decoder.decode(value, { stream: true });
+      if (!chunk) continue;
 
-      const parts = buffer.split("\n\n");
-      buffer = parts.pop() ?? "";
+      // SSE accepts CR, LF and CRLF. Process CR immediately so a complete
+      // event never waits for another read, but consume a split CRLF only once.
+      if (previousEndedWithCR && chunk.startsWith("\n")) chunk = chunk.slice(1);
+      previousEndedWithCR = chunk.endsWith("\r");
 
-      for (const part of parts) {
-        const event = processPart(part);
+      const fragments = chunk.split(/\r\n|[\r\n]/);
+      fragments[0] = partialLine + fragments[0];
+      partialLine = fragments.pop() ?? "";
+      for (const line of fragments) {
+        if (line) {
+          lines.push(line);
+          continue;
+        }
+        if (!lines.length) continue;
+        const event = processPart(lines);
+        lines.length = 0;
         if (event) yield event;
       }
     }
 
+    const buffer = [...lines, partialLine + decoder.decode()].join("\n");
     if (buffer.trim()) {
-      const event = processPart(buffer.trim());
+      const event = processPart(buffer.trim().split("\n"));
       if (event) yield event;
     }
   } finally {
