@@ -1491,14 +1491,19 @@ function costDollarsOf(payload: unknown): CostDollars | undefined {
   return costDollars as CostDollars;
 }
 
+const STREAM_DONE = Symbol("stream done");
+
 /**
- * The JSON object a stream's `data: ` line carries, or undefined for any other
- * line, `[DONE]`, a payload that is not JSON and JSON that is not an object.
+ * A JSON object or the terminal marker from an SSE data line. Ignore other
+ * lines and payloads that are neither objects nor the marker.
  */
-function dataLinePayload(line: string): Record<string, any> | undefined {
-  if (!line.startsWith("data: ")) return undefined;
-  const json = line.slice("data: ".length).trim();
-  if (!json || json === "[DONE]") return undefined;
+function dataLinePayload(
+  line: string
+): Record<string, any> | typeof STREAM_DONE | undefined {
+  if (!line.startsWith("data:")) return undefined;
+  const json = line.slice("data:".length).trim();
+  if (json === "[DONE]") return STREAM_DONE;
+  if (!json) return undefined;
   let payload: unknown;
   try {
     payload = JSON.parse(json);
@@ -1528,11 +1533,12 @@ async function* streamDataPayloads(
     buffer = lines.pop() || "";
     for (const line of lines) {
       const payload = dataLinePayload(line);
+      if (payload === STREAM_DONE) return;
       if (payload) yield payload;
     }
   }
   const payload = dataLinePayload(buffer);
-  if (payload) yield payload;
+  if (payload && payload !== STREAM_DONE) yield payload;
 }
 
 /**
